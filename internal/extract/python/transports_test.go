@@ -373,7 +373,7 @@ mcp.run(transport="streamable-http")
 	})
 }
 
-func TestPythonV7CrossFileTransportEnvCORSAndOAuth(t *testing.T) {
+func TestPythonCrossFileTransportEnvCORSAndOAuth(t *testing.T) {
 	t.Run("three-file router -> app -> main with env_default host and credentials CORS", func(t *testing.T) {
 		r := extract(t, map[string]string{
 			"auth.py": `

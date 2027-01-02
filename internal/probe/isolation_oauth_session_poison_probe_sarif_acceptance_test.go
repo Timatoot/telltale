@@ -97,7 +97,7 @@ func p3ValidateSARIF(t *testing.T, scan *model.ScanReport, secrets report.Redact
 	return sarifData
 }
 
-func TestP3ProbeSARIFSchema(t *testing.T) {
+func TestIsolationOAuthSessionPoisonProbeSARIFSchema(t *testing.T) {
 	t.Run("http cross-client leak", func(t *testing.T) {
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodPost {

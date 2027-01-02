@@ -1634,7 +1634,7 @@ export class UndiciClient {
 	}
 }
 
-func TestReview2TypedFieldHTTPFactoryInConstructor(t *testing.T) {
+func TestTypedFieldHTTPFactoryInConstructor(t *testing.T) {
 	files := map[string]string{
 		"types.ts": `export interface LocalAxiosClient {
   get(url: string): Promise<any>;

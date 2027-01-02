@@ -722,7 +722,7 @@ func TestJSONSamplingIDValidation(t *testing.T) {
 	}
 }
 
-func TestJSONTransportV7FieldsAndOmitEmpty(t *testing.T) {
+func TestJSONTransportBindHostAndCORSFieldsOmitEmpty(t *testing.T) {
 	r := emptyReport()
 	r.Transports = []model.TransportFact{
 		{

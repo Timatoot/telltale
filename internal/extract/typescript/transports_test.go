@@ -423,7 +423,7 @@ server.start({ transportType: "httpStream", httpStream: { host: "0.0.0.0" } });
 	})
 }
 
-func TestTSV7CrossFileTransportEnvCORSAndOAuth(t *testing.T) {
+func TestTSCrossFileTransportEnvCORSAndOAuth(t *testing.T) {
 	t.Run("three-file router -> app -> index with imported auth, reflected credentials CORS, and env_default host", func(t *testing.T) {
 		r := scan(t, map[string]string{
 			"auth.ts": `

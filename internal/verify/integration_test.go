@@ -394,7 +394,7 @@ func TestNodeDynamicFS(t *testing.T) {
 
 // Each case starts real inspected containers and retains the static hypotheses
 // in patched mode, so a missing registration cannot pass as a benign result.
-func TestStage2DynamicOracles(t *testing.T) {
+func TestDynamicFixtureOracles(t *testing.T) {
 	for _, language := range []string{"", "node/"} {
 		for _, tc := range []struct {
 			suite, mode, claim string
@@ -481,7 +481,7 @@ func TestStage2DynamicOracles(t *testing.T) {
 	}
 }
 
-func TestStage2FixtureStatic(t *testing.T) {
+func TestDynamicFixtureStaticHypotheses(t *testing.T) {
 	for _, language := range []string{"", "node/"} {
 		for _, tc := range []struct {
 			suite string
@@ -511,7 +511,7 @@ func TestStage2FixtureStatic(t *testing.T) {
 	}
 }
 
-func TestV7DynamicCMDArgInjection(t *testing.T) {
+func TestDynamicCMDArgInjection(t *testing.T) {
 	for _, lang := range []struct {
 		name    string
 		repo    string

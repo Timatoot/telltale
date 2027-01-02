@@ -14,12 +14,12 @@ import (
 	"github.com/Timatoot/telltale/internal/model"
 )
 
-func testStage1Repairs(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte)) {
+func testStaticSemanticsE2E(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte)) {
 	t.Run("sink fingerprint identity", func(t *testing.T) {
-		testStage1Fingerprints(t, audit)
+		testStaticFingerprintIdentity(t, audit)
 	})
 	t.Run("transport host and auth policy", func(t *testing.T) {
-		testStage1TransportPolicy(t, audit)
+		testTransportHostAuthPolicy(t, audit)
 	})
 	t.Run("guarded URL forwarding", func(t *testing.T) {
 		repo := t.TempDir()
@@ -84,7 +84,7 @@ app.registerTool("allowlist", {inputSchema:{url:z.string()}}, ({url}) => {
 			}
 		}
 	})
-	t.Run("interfile evidence", func(t *testing.T) { testStage1InterfileEvidence(t, audit) })
+	t.Run("interfile evidence", func(t *testing.T) { testInterfileCallChainEvidence(t, audit) })
 	t.Run("empty resource URI", func(t *testing.T) {
 		repo := t.TempDir()
 		writeStaticFile(t, repo, "server.py", []byte(`from mcp.server.fastmcp import FastMCP
@@ -101,7 +101,7 @@ def sample():
 	})
 }
 
-func testStage1Fingerprints(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte)) {
+func testStaticFingerprintIdentity(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte)) {
 	const v2Fingerprint = "08015c9441defcfb13965c9cae4f758aec1874a51209ec8d71ffac76e16a149a"
 	const direct = `@app.tool()
 def read_files(path: str):
@@ -166,14 +166,14 @@ app.resource("review://two/{path}", name="display")(read_files)
 						t.Fatalf("fingerprint mapping changed: %v vs %v", previous, got)
 					}
 					previous = got
-					checkStage1SARIF(t, readStaticFile(t, dir, "report.sarif"), r.Findings)
+					checkSARIFResultParity(t, readStaticFile(t, dir, "report.sarif"), r.Findings)
 				}
 			}
 		})
 	}
 }
 
-func checkStage1SARIF(t *testing.T, data []byte, findings []model.Finding) {
+func checkSARIFResultParity(t *testing.T, data []byte, findings []model.Finding) {
 	t.Helper()
 	var sarif struct {
 		Runs []struct {
@@ -207,7 +207,7 @@ func checkStage1SARIF(t *testing.T, data []byte, findings []model.Finding) {
 	}
 }
 
-func testStage1TransportPolicy(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte)) {
+func testTransportHostAuthPolicy(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte)) {
 	const exposed = "TRANSPORT-UNAUTH-EXPOSED"
 	ts := string(readStaticFile(t, staticFixtures, "v3_transport_benign/src/index.ts"))
 	logOnly := strings.Replace(ts, "return res.sendStatus(401);", "console.log('missing authorization');", 1)
@@ -294,7 +294,7 @@ uvicorn.run(api, host="0.0.0.0")
 	}
 }
 
-func testStage1InterfileEvidence(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte)) {
+func testInterfileCallChainEvidence(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte)) {
 	repo := t.TempDir()
 	for name, source := range map[string]string{
 		"server.py": `from mcp.server.fastmcp import FastMCP

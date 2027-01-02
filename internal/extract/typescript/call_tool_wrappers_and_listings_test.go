@@ -20,7 +20,7 @@ func toolNames(r extract.Result) []string {
 	return names
 }
 
-func TestREV8HigherOrderCallToolWrappersAndThunks(t *testing.T) {
+func TestHigherOrderCallToolWrappersAndThunks(t *testing.T) {
 	t.Run("captured thunk at arbitrary argument position", func(t *testing.T) {
 		const src = lowSetup + `import { readFileSync, writeFileSync } from "node:fs";
 function dispatchToolRequest(req: any) {
@@ -205,7 +205,7 @@ s.setRequestHandler(types.CallToolRequestSchema, async (req, extra) =>
 	})
 }
 
-func TestREV8ConditionalToolListSpreads(t *testing.T) {
+func TestConditionalToolListSpreads(t *testing.T) {
 	t.Run("listing union deduplicates ternary branches and spreads const arrays", func(t *testing.T) {
 		const src = lowSetup + `const MORE = [{ name: "more", description: "More", inputSchema: {} }];
 s.setRequestHandler(types.ListToolsRequestSchema, () => ({ tools: [
@@ -302,7 +302,7 @@ for (const tool of TOOLS) {
 	})
 }
 
-func TestREV8TemplateLiteralDescriptions(t *testing.T) {
+func TestTemplateLiteralDescriptions(t *testing.T) {
 	t.Run("constant local and nested template substitutions", func(t *testing.T) {
 		const src = setup + `const PREFIX = "Command";
 const INNER = ` + "`" + `nested-${PREFIX}` + "`" + `;
@@ -382,7 +382,7 @@ s.registerTool("deep_sub", { description: G, inputSchema: {} }, () => 1);
 	})
 }
 
-func TestREV8LoopHandlerWrappingPassThroughs(t *testing.T) {
+func TestLoopHandlerWrappingPassThroughs(t *testing.T) {
 	t.Run("cookwala factory loop unwraps wrap(t.run) with schema title and annotations", func(t *testing.T) {
 		toolsSrc := `import { z } from "zod";
 import { execSync } from "node:child_process";
@@ -512,7 +512,7 @@ for (const tool of MCP_TOOLS) {
 	})
 }
 
-func TestREV8ReviewBugRegressions(t *testing.T) {
+func TestDestructuredThunkDispatchRegressions(t *testing.T) {
 	t.Run("destructured and aliased req.params.arguments when reqPos >= 2", func(t *testing.T) {
 		const src = lowSetup + `import { readFileSync } from "node:fs";
 function routeWithContext(ctx: string, req: any) {

@@ -209,7 +209,7 @@ func observeAuditWithSecrets(t *testing.T, exe, repo, tag, runCmd string, code i
 	return obs
 }
 
-func TestStage2VerifyCLI(t *testing.T) {
+func TestVerifyTargetEnvAndStaticParityCLI(t *testing.T) {
 	exe := filepath.Join(t.TempDir(), "telltale")
 	build := exec.CommandContext(t.Context(), "go", "build", "-o", exe, ".") //nolint:gosec // Test-owned binary path.
 	if out, err := build.CombinedOutput(); err != nil {
@@ -624,7 +624,7 @@ func TestNodeVerifyCLIOutcomes(t *testing.T) {
 	})
 }
 
-func TestStage2OracleCLI(t *testing.T) {
+func TestVerifyRuntimeOracleCLI(t *testing.T) {
 	exe := filepath.Join(t.TempDir(), "telltale")
 	build := exec.CommandContext(t.Context(), "go", "build", "-o", exe, ".") //nolint:gosec // Test-owned binary path.
 	if out, err := build.CombinedOutput(); err != nil {

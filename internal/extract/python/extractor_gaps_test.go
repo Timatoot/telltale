@@ -601,7 +601,7 @@ server.call_tool()(handlers.call_tool)
 	}
 }
 
-func TestSlice2ModuleListRegisterLoopsAndStackedDecorators(t *testing.T) {
+func TestModuleListRegisterLoopsAndStackedDecorators(t *testing.T) {
 	t.Run("module list register loop taint and stacked decorators", func(t *testing.T) {
 		files := map[string]string{
 			"server.py": `from mcp.server.fastmcp import FastMCP
@@ -794,7 +794,7 @@ def register_all(mcp):
 	})
 }
 
-func TestSlice2OneHopDecoratorFactories(t *testing.T) {
+func TestOneHopDecoratorFactories(t *testing.T) {
 	factoryHeader := `from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 app = FastMCP("easy")
@@ -1068,7 +1068,7 @@ for tool_name in ["a", "b"]:
 	}
 }
 
-func TestSlice3StaticDictKeyHelperLoops(t *testing.T) {
+func TestStaticDictKeyHelperLoops(t *testing.T) {
 	t.Run("conditional handler chain and taint attribution", func(t *testing.T) {
 		src := server + `
 READ_SPECS = {

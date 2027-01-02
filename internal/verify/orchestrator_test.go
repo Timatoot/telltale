@@ -969,7 +969,7 @@ func resourceOrchestrationReport(ids ...string) (model.ScanReport, []rules.Verif
 	return scan, hypotheses
 }
 
-func TestOrchestratorStage2Dispatch(t *testing.T) {
+func TestOrchestratorDynamicDispatch(t *testing.T) {
 	for _, resource := range []bool{false, true} {
 		for _, rule := range []string{"FS-PATH-TRAVERSAL", fsWrite, fsDelete, cmdInjection, cmdCodeEval, cmdArgInjection} {
 			name := "tool/" + rule
@@ -1195,7 +1195,7 @@ func TestOrchestratorResourceJoins(t *testing.T) {
 	}
 }
 
-func TestOrchestratorStage2PendingOutcomes(t *testing.T) {
+func TestOrchestratorPendingVerificationOutcomes(t *testing.T) {
 	for _, resource := range []bool{false, true} {
 		for _, kind := range []string{"no claim", "budget", "inventory failure"} {
 			t.Run(fmt.Sprintf("resource=%t/%s", resource, kind), func(t *testing.T) {

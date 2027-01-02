@@ -736,7 +736,7 @@ func p2AssertDeterministic(t *testing.T, first, second *Result) {
 	}
 }
 
-func TestP2ProbeHTTPE2E(t *testing.T) {
+func TestProbeCardsEventsAuthE2E(t *testing.T) {
 	t.Run("server cards and events compliant", func(t *testing.T) {
 		mock := newP2CardsEventsMock(t, false)
 		cfg := p2CardsEventsConfig(t, mock)
@@ -831,7 +831,7 @@ func TestP2ProbeHTTPE2E(t *testing.T) {
 	})
 }
 
-func TestP2ProbeH2StdioE2E(t *testing.T) {
+func TestProbeH2StdioE2E(t *testing.T) {
 	t.Run("compliant", func(t *testing.T) {
 		session := newFakeH2StdioSession(t, pipeProbeSessionOptions{
 			server:  &http2.Server{},

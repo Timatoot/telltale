@@ -20,7 +20,7 @@ import (
 	"github.com/Timatoot/telltale/internal/model"
 )
 
-func testV3StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte), sweepBinary string) {
+func testCoreRuleFamiliesStaticE2E(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte), sweepBinary string) {
 	// Exact rule/surface pairs catch extra findings, duplicates and attribution drift.
 	cases := map[string]map[string]string{
 		"cmd":       {"launch": "CMD-INJECTION", "evaluate": "CMD-CODE-EVAL"},
@@ -171,7 +171,7 @@ func testV3StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...string
 			})
 		}
 	})
-	t.Run("sweep", func(t *testing.T) { testV3Sweep(t, sweepBinary, fixtures, scans) })
+	t.Run("sweep", func(t *testing.T) { testCoreSweepReportParity(t, sweepBinary, fixtures, scans) })
 }
 
 func buildSweepBinary(t *testing.T) string {
@@ -184,7 +184,7 @@ func buildSweepBinary(t *testing.T) string {
 	return binary
 }
 
-func testV3Sweep(t *testing.T, binary string, fixtures []string, scans map[string]model.ScanReport) {
+func testCoreSweepReportParity(t *testing.T, binary string, fixtures []string, scans map[string]model.ScanReport) {
 	var paths []string
 	for _, name := range fixtures {
 		p, err := filepath.Abs(filepath.Join(staticFixtures, name))

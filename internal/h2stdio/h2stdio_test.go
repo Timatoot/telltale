@@ -733,7 +733,7 @@ func findingsByRule(findings []model.Finding, ruleID string) []model.Finding {
 	return filtered
 }
 
-func TestReuseP0ChecksOverH2Stdio(t *testing.T) {
+func TestProbeChecksOverH2Stdio(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string

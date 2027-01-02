@@ -12,7 +12,7 @@ import (
 	"github.com/Timatoot/telltale/internal/testutil/dynamicfixture"
 )
 
-func TestP2PodmanH2StdioIsolationFidelity(t *testing.T) {
+func TestPodmanH2StdioIsolationFidelity(t *testing.T) {
 	tag := dynamicfixture.BuildNode(t, "h2stdio_suite", "clean")
 	result, err := probe.RunH2Stdio(t.Context(), probe.Config{
 		H2Stdio:        true,

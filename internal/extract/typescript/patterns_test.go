@@ -100,7 +100,7 @@ s.setRequestHandler(types.ListToolsRequestSchema, () => ({tools:[
 	}
 }
 
-func TestV6StaticRoutersAndLookupTables(t *testing.T) {
+func TestStaticRoutersAndLookupTables(t *testing.T) {
 	t.Run("spread imported listings with Record and Map lookup tables", func(t *testing.T) {
 		namesSrc := `export enum ToolName {
   Run = "run_cmd",
@@ -1018,7 +1018,7 @@ class TypedFactory {
 	}
 }
 
-func TestV3TaintSinkIndexingAndNestedOperands(t *testing.T) {
+func TestTaintSinkIndexingAndNestedOperands(t *testing.T) {
 	const file = "server.ts"
 	src := setup + `import { execFile } from "node:child_process";
 import * as fs from "node:fs";
@@ -1071,7 +1071,7 @@ s.registerTool("ops", {
 	}
 }
 
-func TestV8RawRequestHandlerStrings(t *testing.T) {
+func TestRawRequestHandlerStrings(t *testing.T) {
 	const file = "app.ts"
 	src := lowSetup + `import { z } from "zod";
 import { readFileSync } from "node:fs";
@@ -1110,7 +1110,7 @@ emitter.setRequestHandler("tools/call", async () => 1);
 	}
 }
 
-func TestV8MapProjectionAndGuardedSwitch(t *testing.T) {
+func TestMapProjectionAndGuardedSwitch(t *testing.T) {
 	const file = "app.ts"
 	src := lowSetup + `import { readFileSync } from "node:fs";
 function getToolPublicFieldOnly(tool: any) {
@@ -1192,7 +1192,7 @@ s.setRequestHandler(types.ListToolsRequestSchema, async () => ({
 	}
 }
 
-func TestV8GuardedDelegationAndForwardedParams(t *testing.T) {
+func TestGuardedDelegationAndForwardedParams(t *testing.T) {
 	const file = "app.ts"
 	src := lowSetup + `import { readFileSync } from "node:fs";
 function dispatchDirect(api: string, { name, arguments: args }: any) {
@@ -1229,7 +1229,7 @@ s2.setRequestHandler(types.CallToolRequestSchema, async ({ params: { name, argum
 	}
 }
 
-func TestV8ObjectFreezeAndToolCategories(t *testing.T) {
+func TestObjectFreezeAndToolCategories(t *testing.T) {
 	categoryTools := `import { readFileSync } from "node:fs";
 export const HELPER_TOOLS = { DOCS_SEARCH: "docs_search" } as const;
 const searchDocs = Object.freeze({
@@ -1463,7 +1463,7 @@ s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
 	})
 }
 
-func TestV8ComputedHandlerMapCreateHandler(t *testing.T) {
+func TestComputedHandlerMapCreateHandler(t *testing.T) {
 	toolsSrc := `import { execSync } from "node:child_process";
 export const EXECUTE_KEY = "execute_sql";
 export function createExecuteHandler() {
@@ -1505,7 +1505,7 @@ s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
 	}
 }
 
-func TestV8LoopIndexedLookupTables(t *testing.T) {
+func TestLoopIndexedLookupTables(t *testing.T) {
 	t.Run("cuehuman loop resolves indexed handler and schema tables through forwarding arrow", func(t *testing.T) {
 		toolsSrc := `import { z } from "zod";
 import { execSync } from "node:child_process";

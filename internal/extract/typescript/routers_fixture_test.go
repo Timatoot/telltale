@@ -11,7 +11,7 @@ import (
 	"github.com/Timatoot/telltale/internal/rules"
 )
 
-func TestV8RoutersFixture(t *testing.T) {
+func TestRoutersFixture(t *testing.T) {
 	const root = "../../../testdata/fixtures/ts_routers_v8"
 	snap, err := ingest.CreateSnapshot(t.Context(), root, t.TempDir())
 	if err != nil {

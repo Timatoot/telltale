@@ -18,7 +18,7 @@ app.listen(3000,` + expr + `);`})
 	}
 }
 
-func TestOAuthConfigReviewForms(t *testing.T) {
+func TestOAuthConfigForms(t *testing.T) {
 	for _, source := range []string{
 		"import {} from '@modelcontextprotocol/sdk/server/auth.js';",
 		"import {} from '@modelcontextprotocol/sdk/server/auth.ts';",

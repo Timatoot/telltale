@@ -73,7 +73,7 @@ func tier2ByID(t *testing.T, tools []model.ToolFact) map[string]model.ToolFact {
 	return out
 }
 
-func TestTier2DiscoveryFixtures(t *testing.T) {
+func TestDiscoveryFixtures(t *testing.T) {
 	const fixturesRoot = "../../testdata/fixtures/tier2_discovery"
 
 	t.Run("tools_json_proxy", func(t *testing.T) {

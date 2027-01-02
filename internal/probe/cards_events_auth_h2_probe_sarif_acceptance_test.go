@@ -21,7 +21,7 @@ func p2ValidateSARIF(t *testing.T, scan *model.ScanReport, secrets report.Redact
 	validateP0SARIFSchema(t, sarifData)
 }
 
-func TestP2ProbeSARIFSchema(t *testing.T) {
+func TestCardsEventsAuthH2ProbeSARIFSchema(t *testing.T) {
 	t.Run("server cards and events compliant", func(t *testing.T) {
 		mock := newP2CardsEventsMock(t, false)
 		result := p2RunHTTPChecks(t, p2CardsEventsConfig(t, mock))

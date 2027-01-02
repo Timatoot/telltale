@@ -538,7 +538,7 @@ func p0AllLiveFindingIDs() []string {
 func p0CLIExpectedFindingIDs() []string {
 	// Secondary OAuth metadata URLs are blocked by the production fail-closed
 	// SSRF dialer for a loopback test target, so AUTH-02/04/05 require the
-	// in-process secondary test hook exercised by TestP0LiveFindingClasses.
+	// in-process secondary test hook exercised by TestLiveProbeHTTPOAuthSchemaFindings.
 	var out []string
 	for _, id := range p0AllLiveFindingIDs() {
 		switch id {
@@ -650,7 +650,7 @@ func parseP0SARIF(t *testing.T, data []byte) (rules map[string][]string, results
 	return rules, results
 }
 
-func TestP0ProbeCLIEndToEnd(t *testing.T) {
+func TestProbeCLIHTTPOAuthSchemaEndToEnd(t *testing.T) {
 	binary := buildP0CLI(t)
 	t.Run("fully compliant 2026-07-28", func(t *testing.T) {
 		mock := newP0MockServer(t, p0Compliant, "", "")
@@ -804,7 +804,7 @@ func TestP0ProbeCLIEndToEnd(t *testing.T) {
 	})
 }
 
-func TestP0LiveFindingClasses(t *testing.T) {
+func TestLiveProbeHTTPOAuthSchemaFindings(t *testing.T) {
 	tokenA := strings.Join([]string{"p0", "full", "principal", "a", "0123456789"}, "-")
 	tokenB := strings.Join([]string{"p0", "full", "principal", "b", "9876543210"}, "-")
 	mock := newP0MockServer(t, p0Vulnerable, tokenA, tokenB)

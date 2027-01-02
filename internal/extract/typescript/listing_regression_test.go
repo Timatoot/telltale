@@ -76,7 +76,7 @@ func TestReferencedPropertyDescription(t *testing.T) {
 	}
 }
 
-func TestV6OverCapListingAndMutatedMapControls(t *testing.T) {
+func TestOverCapListingAndMutatedMapControls(t *testing.T) {
 	var big strings.Builder
 	big.WriteString("export const TOO_MANY = [\n")
 	for i := range 129 {
@@ -125,7 +125,7 @@ s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
 	}
 }
 
-func TestV8SpreadMapProjectionRetainsUnresolvedGap(t *testing.T) {
+func TestSpreadMapProjectionRetainsUnresolvedGap(t *testing.T) {
 	const file = "app.ts"
 	src := lowSetup + `import { readFileSync } from "node:fs";
 const tools = [
@@ -167,7 +167,7 @@ s.setRequestHandler(types.CallToolRequestSchema, async (request) => {
 	}
 }
 
-func TestV8MultiEntrypointToolDedup(t *testing.T) {
+func TestMultiEntrypointToolDedup(t *testing.T) {
 	sameHandler := lowSetup + `export const TOOLS = [
   { name: "a", description: "A", inputSchema: { type: "object" } },
   { name: "b", description: "B", inputSchema: { type: "object" } },
@@ -258,7 +258,7 @@ s2.setRequestHandler(types.CallToolRequestSchema, async (req) => {
 	}
 }
 
-func TestV6CrossFilePropagatedServerRouter(t *testing.T) {
+func TestCrossFilePropagatedServerRouter(t *testing.T) {
 	r := scan(t, map[string]string{
 		"defs.ts": `export const TOOLS = [{ name: "ping", description: "Ping", inputSchema: {} }];`,
 		"list.ts": `import * as types from "@modelcontextprotocol/sdk/types.js";

@@ -73,7 +73,7 @@ func TestSharedStaticPipeline(t *testing.T) {
 	}
 }
 
-func TestV4ZeroSurfaceCoverage(t *testing.T) {
+func TestZeroSurfaceCoverageContract(t *testing.T) {
 	p, err := Preflight(t.Context(), &stubAnalyzer{})
 	if err != nil {
 		t.Fatal(err)

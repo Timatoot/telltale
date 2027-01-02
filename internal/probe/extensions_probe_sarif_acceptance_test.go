@@ -10,7 +10,7 @@ import (
 	"github.com/Timatoot/telltale/internal/report"
 )
 
-func TestP1ProbeSARIFSchema(t *testing.T) {
+func TestExtensionsProbeSARIFSchema(t *testing.T) {
 	tokenA := strings.Join([]string{"p1", "sarif", "principal", "a", "0123456789"}, "-")
 	tokenB := strings.Join([]string{"p1", "sarif", "principal", "b", "9876543210"}, "-")
 

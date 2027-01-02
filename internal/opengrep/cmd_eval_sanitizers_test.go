@@ -689,7 +689,7 @@ export function gitLog(user: string) {
 	}
 }
 
-func TestCMDArgInjectionREV11SanitizersPython(t *testing.T) {
+func TestCMDArgInjectionGitClientSanitizersPython(t *testing.T) {
 	files := map[string]string{
 		"pos_gitpython_startswith.py": `import git
 
@@ -816,7 +816,7 @@ def git_log(ref: str):
 	}
 }
 
-func TestCMDArgInjectionREV11SanitizersTypeScript(t *testing.T) {
+func TestCMDArgInjectionGitClientSanitizersTypeScript(t *testing.T) {
 	bt := "`"
 	files := map[string]string{
 		"pos_simplegit_startswith.ts": `import simpleGit from "simple-git";

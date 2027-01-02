@@ -29,7 +29,7 @@ func evaluateSchemaFixture(t *testing.T, dir string) Result {
 	return Evaluate(extracted.Tools, extracted.Matches, false)
 }
 
-func TestP0SchemaLintFixturePositive(t *testing.T) {
+func TestSchemaLintFixturePositive(t *testing.T) {
 	result := evaluateSchemaFixture(t, "../../testdata/fixtures/p0_schemalint/vuln")
 	if len(result.Inventory) != 12 {
 		t.Fatalf("tools = %d, want 12 (6 Python + 6 TypeScript)", len(result.Inventory))
@@ -67,7 +67,7 @@ func TestP0SchemaLintFixturePositive(t *testing.T) {
 	}
 }
 
-func TestP0SchemaLintFixtureBenign(t *testing.T) {
+func TestSchemaLintFixtureBenign(t *testing.T) {
 	result := evaluateSchemaFixture(t, "../../testdata/fixtures/p0_schemalint/benign")
 	if len(result.Inventory) != 4 {
 		t.Fatalf("tools = %d, want 4 (2 Python + 2 TypeScript)", len(result.Inventory))

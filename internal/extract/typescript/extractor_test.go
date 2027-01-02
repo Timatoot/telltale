@@ -418,7 +418,7 @@ s.registerTool("extended", { inputSchema: z.object({ a: z.string() }).extend({ b
 	}
 }
 
-func TestV4BoundUnderlyingServer(t *testing.T) {
+func TestBoundUnderlyingServer(t *testing.T) {
 	src := setup + `import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 const other = new MCP({});
 const low = s.server;
@@ -443,7 +443,7 @@ mismatched(ListToolsRequestSchema, () => ({tools: [{name: "unbound", inputSchema
 	}
 }
 
-func TestV4TypeScriptFactories(t *testing.T) {
+func TestServerFactories(t *testing.T) {
 	src := `import { McpServer as MCP } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { FastMCP } from "fastmcp";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -488,7 +488,7 @@ otherFactory().registerTool("unknown", {}, () => "hi");
 	}
 }
 
-func TestV4TypeScriptMCPIndicators(t *testing.T) {
+func TestMCPImportIndicators(t *testing.T) {
 	for _, tc := range []struct {
 		name, source string
 		want         []facts.MCPIndicator
@@ -671,7 +671,7 @@ export async function runImported(args) {
 	}
 }
 
-func TestV6ServerPropagationAndCrossFileConstsTS(t *testing.T) {
+func TestServerPropagationAndCrossFileConstants(t *testing.T) {
 	t.Run("exported singleton across files with sink attribution", func(t *testing.T) {
 		serverSrc := `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 export const server = new McpServer({ name: "demo", version: "1.0.0" });
@@ -2114,12 +2114,12 @@ tool("benign", { cmd: z.string() }, async ({ cmd }) => "ok");
 	})
 }
 
-// TestREV53GrammarCharacterization verifies TS/TSX/malformed controls with exact
+// TestGrammarCharacterization verifies TS/TSX/malformed controls with exact
 // source spans and characterizes confirmed upstream tree-sitter-typescript
 // v0.23.2 grammar limits (REV-53). When a future grammar release resolves any
 // of the upstream cases below, its subtest will fail loudly so it can be
 // promoted to a positive span-checked control.
-func TestREV53GrammarCharacterization(t *testing.T) {
+func TestGrammarCharacterization(t *testing.T) {
 	t.Run("controls_valid_with_exact_spans", func(t *testing.T) {
 		for _, tc := range []struct {
 			name         string
@@ -2615,7 +2615,7 @@ new App().mount();
 	})
 }
 
-func TestReview2LowSeverityTSFixes(t *testing.T) {
+func TestConstructorAliasAndRestWrapperExtraction(t *testing.T) {
 	t.Run("constructor param imported type aliases propagate to class fields", func(t *testing.T) {
 		files := map[string]string{
 			"types.ts": `import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";

@@ -19,7 +19,7 @@ import (
 	"github.com/Timatoot/telltale/internal/model"
 )
 
-func testV7StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte), sweepBinary string) {
+func testCmdPathSSRFOAuthStaticE2E(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte), sweepBinary string) {
 	t.Run("cmd_arg", func(t *testing.T) {
 		vuln, first := audit(t, copyStaticFixture(t, "v7_cmd_arg_vuln"), 1, "--strict")
 		_, second := audit(t, copyStaticFixture(t, "v7_cmd_arg_vuln"), 1, "--strict")
@@ -374,11 +374,11 @@ server.registerTool(
 	})
 
 	t.Run("sweep", func(t *testing.T) {
-		testV7Sweep(t, sweepBinary)
+		testRuleFamilySweepRanking(t, sweepBinary)
 	})
 }
 
-func testV7Sweep(t *testing.T, binary string) {
+func testRuleFamilySweepRanking(t *testing.T, binary string) {
 	fixtures := []string{
 		"v7_cmd_arg_vuln",
 		"v7_ssrf_v7_vuln",

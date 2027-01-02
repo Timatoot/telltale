@@ -541,7 +541,7 @@ func slicesContainsGap(gaps []model.UnresolvedDescription, want model.Unresolved
 	return false
 }
 
-func TestV4ServerFields(t *testing.T) {
+func TestServerClassFieldAndAnnotationExtraction(t *testing.T) {
 	r := extract(t, map[string]string{"app.py": `from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.resources import FunctionResource
 
@@ -592,7 +592,7 @@ class FastMCPSink:
 	}
 }
 
-func TestV4PythonTypedServersAndFactories(t *testing.T) {
+func TestTypedServerParameterAndFactoryExtraction(t *testing.T) {
 	r := extract(t, map[string]string{"app.py": `from typing import Optional, Union
 from mcp.server.fastmcp import FastMCP as MCP
 from mcp.server import lowlevel
@@ -664,7 +664,7 @@ def configure(server: lowlevel.Server):
 	}
 }
 
-func TestV4PythonMCPIndicators(t *testing.T) {
+func TestMCPIndicatorEvidenceAndUnresolvedReceivers(t *testing.T) {
 	r := extract(t, map[string]string{
 		"helper.py":  "from mcp.types import Tool\n",
 		"manual.py":  "'tools/list'\n\"tools/call\"\n' tools/call '\n",
@@ -685,7 +685,7 @@ func TestV4PythonMCPIndicators(t *testing.T) {
 	}
 }
 
-func TestV6ServerPropagationPython(t *testing.T) {
+func TestCrossFileServerPropagationPython(t *testing.T) {
 	t.Run("exported singleton across files with sink attribution", func(t *testing.T) {
 		snap, _ := snapshot(t, map[string]string{
 			"server.py": "from mcp.server.fastmcp import FastMCP\nmcp = FastMCP('demo')\n",
@@ -901,7 +901,7 @@ reg_call(srv_b)
 	})
 }
 
-func TestV6RouterAndListingNegativeControlsPython(t *testing.T) {
+func TestRouterAndListingNegativeControlsPython(t *testing.T) {
 	t.Run("mutated handler map, duplicate keys, cyclic router, depth > 4, over-cap listing", func(t *testing.T) {
 		// Mutated HANDLERS dict.
 		rMut := extract(t, map[string]string{
@@ -1008,7 +1008,7 @@ async def listing():
 	})
 }
 
-func TestSlice1MainbookSDKv2Reproduction(t *testing.T) {
+func TestMCPServerSDKv2SubclassFactoryRegistration(t *testing.T) {
 	r := extract(t, map[string]string{"mainbook.py": `from mcp.server import MCPServer
 from mcp_types import ToolAnnotations
 
@@ -1080,7 +1080,7 @@ def five(b: str):
 	}
 }
 
-func TestSlice1CrossFileSubclassMountsAndTaint(t *testing.T) {
+func TestCrossFileSubclassMountsAndTaint(t *testing.T) {
 	errorHandling := `from typing import Generic, TypeVar
 from mcp.server.fastmcp import FastMCP
 
@@ -1156,7 +1156,7 @@ main_mcp.mount(confluence_mcp, namespace="confluence")
 	}
 }
 
-func TestSlice1CrossFileMultiLevelTypedParamsAndConditionalNegatives(t *testing.T) {
+func TestCrossFileMultiLevelTypedParamsAndConditionalNegatives(t *testing.T) {
 	r := extract(t, map[string]string{
 		"base.py": `from typing import Generic, TypeVar
 from mcp.server.fastmcp import FastMCP
@@ -1267,7 +1267,7 @@ app.mount("/sse", mcp.streamable_http_app())
 	}
 }
 
-func TestSlice1MountFormsComputedNamespaceAndMultipleRoots(t *testing.T) {
+func TestMountFormsComputedNamespaceAndMultipleRoots(t *testing.T) {
 	r := extract(t, map[string]string{"mounts.py": `from mcp.server.fastmcp import FastMCP
 
 sub = FastMCP("sub")
@@ -1311,7 +1311,7 @@ dynamic.mount(sub, namespace=get_namespace())
 	}
 }
 
-func TestSlice1ServerClassVarAnnotationAndMultiLevelInstantiation(t *testing.T) {
+func TestServerClassVarAnnotationAndMultiLevelInstantiation(t *testing.T) {
 	r := extract(t, map[string]string{
 		"base.py": `from typing import Generic, TypeVar
 from mcp.server.fastmcp import FastMCP
@@ -1354,7 +1354,7 @@ def make_server():
 	}
 }
 
-func TestSlice2DecoratorFactoryContractPrecision(t *testing.T) {
+func TestDecoratorFactoryContractPrecision(t *testing.T) {
 	const path = "server.py"
 	src := server + `import os
 from urllib.request import urlopen
@@ -1424,7 +1424,7 @@ def read_network(q):
 	}
 }
 
-func TestSlice1HTTPAppAndSDKModules(t *testing.T) {
+func TestHTTPAppFactoryAndSDKModuleTransports(t *testing.T) {
 	r := extract(t, map[string]string{"sdk.py": `import dedalus_mcp
 import zeromcp
 from mcp.server.fastmcp import FastMCP
@@ -1439,7 +1439,7 @@ api = app.http_app()
 	}
 }
 
-func TestTier2PythonCrossFileBoundMethod(t *testing.T) {
+func TestPythonCrossFileBoundMethodTool(t *testing.T) {
 	modulesSrc := `import subprocess
 
 class DNSModule:

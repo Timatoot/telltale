@@ -784,7 +784,7 @@ func parseP1SARIF(t *testing.T, data []byte) (map[string][]string, map[string][]
 	return rules, results
 }
 
-func TestP1ProbeCLIEndToEnd(t *testing.T) {
+func TestProbeCLIExtensionsEndToEnd(t *testing.T) {
 	binary := buildP0CLI(t)
 	tokenA := strings.Join([]string{"p1", "e2e", "principal", "a", "0123456789"}, "-")
 	tokenB := strings.Join([]string{"p1", "e2e", "principal", "b", "9876543210"}, "-")
@@ -961,7 +961,7 @@ func TestP1ProbeCLIEndToEnd(t *testing.T) {
 	})
 }
 
-func TestP1ProbeRunReport(t *testing.T) {
+func TestProbeRunExtensionsReport(t *testing.T) {
 	tokenA := strings.Join([]string{"p1", "run", "principal", "a", "0123456789"}, "-")
 	tokenB := strings.Join([]string{"p1", "run", "principal", "b", "9876543210"}, "-")
 	mock := newP1MockServer(t, p1Vulnerable, tokenA, tokenB)

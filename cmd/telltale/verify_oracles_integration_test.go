@@ -264,7 +264,7 @@ func observedEvidence(f model.Finding, source model.EvidenceSource) []model.Evid
 	return out
 }
 
-func TestStage1BOracleFixturesCLI(t *testing.T) {
+func TestVerifyOracleFixturesCLI(t *testing.T) {
 	exe := filepath.Join(t.TempDir(), "telltale")
 	build := exec.CommandContext(t.Context(), "go", "build", "-o", exe, ".")
 	if out, err := build.CombinedOutput(); err != nil {

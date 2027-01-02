@@ -530,7 +530,7 @@ func TestRunH2StdioSettingsDOSAbsentBounds(t *testing.T) {
 	}
 }
 
-func TestRunH2StdioDelegatesP0Checks(t *testing.T) {
+func TestRunH2StdioDelegatesSharedHTTPChecks(t *testing.T) {
 	t.Parallel()
 	run := func(t *testing.T) *Result {
 		t.Helper()

@@ -8,7 +8,7 @@ import (
 	"github.com/Timatoot/telltale/internal/model"
 )
 
-func TestTier3ReflectiveStdlibJSONRPCNegativeControl(t *testing.T) {
+func TestReflectiveStdlibJSONRPCNegativeControl(t *testing.T) {
 	const src = `import json
 import sys
 

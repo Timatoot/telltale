@@ -209,7 +209,7 @@ func depMapResponse() llm.CompletionResponse {
 	return llm.CompletionResponse{Content: `{"edges":[{"producer_tool":"create_session","output_hint":"session_id","consumer_tool":"run_with_session","input_param":"session_id"}]}`}
 }
 
-func TestEscalationTwoStepChainConfirmsViaStage1Oracle(t *testing.T) {
+func TestEscalationTwoStepChainConfirmsViaOracle(t *testing.T) {
 	fixtures, err := sandbox.NewFixtureManager(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -799,7 +799,7 @@ func TestEscalationPromptBoundsAndFencing(t *testing.T) {
 	}
 }
 
-func TestExecuteSequenceStage1OracleVariants(t *testing.T) {
+func TestExecuteSequenceOracleVariants(t *testing.T) {
 	fsToken := strings.Repeat("a1", 32)
 	envToken := strings.Repeat("b2", 32)
 	fileID := strings.Repeat("c3", 16)
@@ -978,7 +978,7 @@ func (stubVerifyRuntime) StartSession(context.Context, sandbox.SessionSpec) (ver
 
 func (stubVerifyRuntime) ForceCleanup(context.Context, string) error { return nil }
 
-func TestStage1SandboxRunnerPrepareFixtures(t *testing.T) {
+func TestSandboxRunnerPrepareFixtures(t *testing.T) {
 	runDir := t.TempDir()
 	runner, err := NewStage1SandboxRunner(Stage1RunnerConfig{
 		Runtime: stubVerifyRuntime{},

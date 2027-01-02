@@ -8,7 +8,7 @@ import (
 	"github.com/Timatoot/telltale/internal/rules"
 )
 
-func TestREV10SDKV2FetchAuth(t *testing.T) {
+func TestSDKV2FetchAuth(t *testing.T) {
 	src := `import { createServer } from "node:http";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { toNodeHandler } from "@modelcontextprotocol/node";
@@ -44,7 +44,7 @@ createServer(nodeHandler).listen(3000, "127.0.0.1");
 	}
 }
 
-func TestREV10SDKV2FetchUnauthenticated(t *testing.T) {
+func TestSDKV2FetchUnauthenticated(t *testing.T) {
 	src := `import { createServer } from "node:http";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { toNodeHandler } from "@modelcontextprotocol/node";
@@ -85,7 +85,7 @@ createServer(nodeHandler).listen(3000, "127.0.0.1");
 	}
 }
 
-func TestREV10ExpressWrapperAndImportedAsyncHelper(t *testing.T) {
+func TestExpressWrapperAndImportedAsyncHelper(t *testing.T) {
 	r := scan(t, map[string]string{
 		"auth.ts": `export async function verifyToken(req: any): Promise<boolean> {
   const expected = process.env.API_TOKEN ?? "fixture-token";
@@ -121,7 +121,7 @@ app.listen(3000, "127.0.0.1");`,
 	}
 }
 
-func TestREV10ConditionalTokenSplittingMiddleware(t *testing.T) {
+func TestConditionalTokenSplittingMiddleware(t *testing.T) {
 	const route = `
 app.post("/mcp", (req, res) => new StreamableHTTPServerTransport({}).handleRequest(req, res));
 app.listen(3000, "127.0.0.1");
@@ -202,7 +202,7 @@ const app = express();
 	}
 }
 
-func TestREV10LocalhostOriginHelper(t *testing.T) {
+func TestLocalhostOriginHelper(t *testing.T) {
 	const guard = `export function isLocalhostOrigin(origin: string): boolean {
   try {
     const url = new URL(origin);
@@ -252,7 +252,7 @@ app.listen(3000, "127.0.0.1");
 	}
 }
 
-func TestREV10PathScopedConditionalMiddleware(t *testing.T) {
+func TestPathScopedConditionalMiddleware(t *testing.T) {
 	src := `import express from "express";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 const app = express();
@@ -296,7 +296,7 @@ app.listen(3000, "127.0.0.1");
 	}
 }
 
-func TestREV10LocalhostOriginMiddlewareAndAsyncPredicate(t *testing.T) {
+func TestLocalhostOriginMiddlewareAndAsyncPredicate(t *testing.T) {
 	r := scan(t, map[string]string{"server.ts": `import express from "express";
 import { LocalhostOriginMiddleware } from "@modelcontextprotocol/node";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -354,7 +354,7 @@ app.listen(3000, "127.0.0.1");
 	}
 }
 
-func TestREV10WrapperIndirection(t *testing.T) {
+func TestCreateMcpHandlerWrapperIndirection(t *testing.T) {
 	r := scan(t, map[string]string{"server.ts": `import express from "express";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 const mcp = createMcpHandler(() => new McpServer({ name: "local", version: "1" }));
@@ -375,7 +375,7 @@ app.listen(3000, "127.0.0.1");
 	}
 }
 
-func TestREV10ImportedHeaderPredicate(t *testing.T) {
+func TestImportedHeaderPredicate(t *testing.T) {
 	const route = `
 app.post("/mcp", (req, res) => new StreamableHTTPServerTransport({}).handleRequest(req, res));
 app.listen(3000, "127.0.0.1");
@@ -417,7 +417,7 @@ app.use((req, res, next) => {
 	}
 }
 
-func TestREV10TransportFixtures(t *testing.T) {
+func TestSDKV2TransportFixtures(t *testing.T) {
 	read := func(t *testing.T, rel string) string {
 		t.Helper()
 		var data []byte
@@ -491,7 +491,7 @@ func TestREV10TransportFixtures(t *testing.T) {
 	})
 }
 
-func TestREV10UnmountedCreateMcpHandlerHelper(t *testing.T) {
+func TestUnmountedCreateMcpHandlerHelper(t *testing.T) {
 	unmounted := `import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 export const handler = createMcpHandler(() => new McpServer({ name: "local", version: "1" }));
 `
@@ -528,7 +528,7 @@ createServer(nodeHandler).listen(3000, "127.0.0.1");
 	}
 }
 
-func TestREV10HeaderFallbackBypasses(t *testing.T) {
+func TestHeaderFallbackBypasses(t *testing.T) {
 	const suffix = `
 app.post("/mcp", (req, res) => new StreamableHTTPServerTransport({}).handleRequest(req, res));
 app.listen(3000, "127.0.0.1");
@@ -642,7 +642,7 @@ const app = express();
 	}
 }
 
-func TestREV10LogOnlyOriginAndDynamicAuthSecret(t *testing.T) {
+func TestLogOnlyOriginAndDynamicAuthSecret(t *testing.T) {
 	const suffix = `
 app.post("/mcp", (req, res) => new StreamableHTTPServerTransport({}).handleRequest(req, res));
 app.listen(3000, "127.0.0.1");
@@ -833,7 +833,7 @@ app.use((req, res, next) => {
 	}
 }
 
-func TestREV10PreAuthHandlerInvocationInDecl(t *testing.T) {
+func TestPreAuthHandlerInvocationInDecl(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		files map[string]string
@@ -931,7 +931,7 @@ createServer(nodeHandler).listen(3000, "127.0.0.1");`},
 	}
 }
 
-func TestREV10PathGuardedCatchAllAndMultiGuard(t *testing.T) {
+func TestPathGuardedCatchAllAndMultiGuard(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		src  string
@@ -1075,7 +1075,7 @@ app.listen(3000, "127.0.0.1");`,
 	}
 }
 
-func TestREV10MountedCreateMcpHandlerVariants(t *testing.T) {
+func TestMountedCreateMcpHandlerVariants(t *testing.T) {
 	const handlerFile = `import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 export const handler = createMcpHandler(() => new McpServer({ name: "local", version: "1" }));`
 

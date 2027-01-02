@@ -7,7 +7,7 @@ import (
 	"github.com/Timatoot/telltale/internal/model"
 )
 
-func TestTier3ProxySpreadArgumentsNegativeControl(t *testing.T) {
+func TestProxySpreadArgumentsNegativeControl(t *testing.T) {
 	const src = `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 const server = new McpServer({ name: "bootpay-proxy", version: "1.0.0" });
@@ -38,7 +38,7 @@ registerTool("register_payment", "Register a payment", { amount: { type: "number
 	}
 }
 
-func TestTier3ZeroCatalogProxyNegativeControl(t *testing.T) {
+func TestZeroCatalogProxyNegativeControl(t *testing.T) {
 	const src = `import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import * as types from "@modelcontextprotocol/sdk/types.js";

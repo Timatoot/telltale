@@ -31,7 +31,7 @@ func scanP2Fixture(t *testing.T, name string) Result {
 	return result
 }
 
-func TestP2WIFFixtures(t *testing.T) {
+func TestWIFFixtures(t *testing.T) {
 	vuln := scanP2Fixture(t, "p2_wif/vuln")
 	byID := make(map[string][]model.Finding)
 	for _, finding := range vuln.Report.Findings {

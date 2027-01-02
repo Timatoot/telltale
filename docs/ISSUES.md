@@ -39,7 +39,7 @@
 
 ### REV-1 — Medium (blocked) — Generic import types and other TypeScript syntax errors
 
-- [ ] **Blocked upstream (pinned `v0.23.2` retained; characterization & control tests in `internal/extract/typescript/extractor_test.go:TestREV53GrammarCharacterization`):**
+- [ ] **Blocked upstream (pinned `v0.23.2` retained; characterization & control tests in `internal/extract/typescript/extractor_test.go:TestGrammarCharacterization`):**
   - Upstream `github.com/tree-sitter/tree-sitter-typescript` has **no release after `v0.23.2`** and **zero grammar commits on `master`** (`75b3874edb2d`, 2025-01-30 — metadata/docs/LICENSE only).
   - **Root-caused & reduced field errors (verified against pinned `v0.23.2`):**
     1. `shinpr__mcp-local-rag` -> `src/utils/scan.ts` (lines 262 & 290):
@@ -54,12 +54,12 @@
        - **Separate upstream bug**, tracked by open/unmerged [PR #350](https://github.com/tree-sitter/tree-sitter-typescript/pull/350) (`sjbarag/tree-sitter-typescript@6dcaf1439523`) and [PR #382](https://github.com/tree-sitter/tree-sitter-typescript/pull/382) (`3517fdf4b0de`).
     3. Pending source access (`packages/aws-rds/src/tools/tl_db_cost_optimizer/snapshot.ts`, `packages/shared/src/index.ts`, `packages/shared/src/protocol/index.ts`, plus `chrome-devtools-mcp`: `browser.ts`, `devtools.ts`, `zod.ts`):
        - Not present in this workspace and not found via public GitHub code search; inspect and reduce once repo names or local file snippets are provided. Note: fail-closed whole-file skip on `root.HasError()` (`internal/extract/typescript/extractor.go:407-410, 136-140, 180-185, 241-259`, mirrored in `internal/extract/python/extractor.go:328-331`, tested in `internal/extract/typescript/hostile_test.go:10-28`) is intentional and must be preserved.
-- Telltale keeps `tree-sitter-typescript v0.23.2` in `go.mod`, preserves fail-closed `root.HasError()` -> `syntax_error` in `internal/extract/typescript/extractor.go`, and does not rewrite target bytes. `TestREV53GrammarCharacterization` covers valid TS/TSX/non-generic controls with exact source spans, malformed `.ts`/`.tsx` fail-closed controls, and all 5 reduced upstream failure shapes above (failing loudly when a future grammar upgrade fixes any of them).
+- Telltale keeps `tree-sitter-typescript v0.23.2` in `go.mod`, preserves fail-closed `root.HasError()` -> `syntax_error` in `internal/extract/typescript/extractor.go`, and does not rewrite target bytes. `TestGrammarCharacterization` covers valid TS/TSX/non-generic controls with exact source spans, malformed `.ts`/`.tsx` fail-closed controls, and all 5 reduced upstream failure shapes above (failing loudly when a future grammar upgrade fixes any of them).
 
 **Next steps (when upstream releases or pending source files are provided)**
 
-1. Upgrade `github.com/tree-sitter/tree-sitter-typescript` once an official release merges **both** PR #365 and PR #384 (and PR #350/#382 for tagged template generics), then promote the fixed subtests in `TestREV53GrammarCharacterization` to `controls_valid_with_exact_spans` and verify exact source spans against original bytes.
-2. Reduce the pending files once available and add their reduced cases to `TestREV53GrammarCharacterization`.
+1. Upgrade `github.com/tree-sitter/tree-sitter-typescript` once an official release merges **both** PR #365 and PR #384 (and PR #350/#382 for tagged template generics), then promote the fixed subtests in `TestGrammarCharacterization` to `controls_valid_with_exact_spans` and verify exact source spans against original bytes.
+2. Reduce the pending files once available and add their reduced cases to `TestGrammarCharacterization`.
 
 **Close when** an adopted upstream grammar parses both generic `import()` array examples with correct source locations, the TS/TSX/malformed controls retain their expected behavior, and each additional error has a recorded outcome or follow-up.
 

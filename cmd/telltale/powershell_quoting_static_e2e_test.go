@@ -10,7 +10,7 @@ import (
 	"github.com/Timatoot/telltale/internal/model"
 )
 
-func testRev22StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte)) {
+func testPowerShellQuotingStaticE2E(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte)) {
 	t.Helper()
 	t.Run("PowerShell Unicode quoting", func(t *testing.T) {
 		vuln, first := audit(t, copyStaticFixture(t, "rev22_powershell_vuln"), 1, "--strict")

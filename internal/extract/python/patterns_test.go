@@ -853,7 +853,7 @@ func TestInstanceFieldShadowsMethod(t *testing.T) {
 	}
 }
 
-func TestV6CrossFileConstsEnumsAndNegativeControls(t *testing.T) {
+func TestCrossFileConstsEnumsAndNegativeControls(t *testing.T) {
 	t.Run("const Enum StrEnum dict dataclass SimpleNamespace across tools dispatch and resources", func(t *testing.T) {
 		r := extract(t, map[string]string{
 			"consts.py": `from enum import Enum, StrEnum
@@ -1015,7 +1015,7 @@ func pySpan(t *testing.T, path, src, line, expr string) model.Location {
 	return model.Location{}
 }
 
-func TestV6StaticRoutersAndLookupTablesPython(t *testing.T) {
+func TestStaticRoutersAndLookupTablesPython(t *testing.T) {
 	t.Run("imported tool lists unpack concat with HANDLERS dict and match-case inside try", func(t *testing.T) {
 		namesSrc := `from enum import Enum
 class ToolName(str, Enum):
@@ -1363,7 +1363,7 @@ def plain():
 	}
 }
 
-func TestSlice1ForwardHandlersAndSnakeCaseAnnotations(t *testing.T) {
+func TestForwardHandlersAndSnakeCaseAnnotations(t *testing.T) {
 	result := extract(t, map[string]string{"handlers.py": server + `from mcp_types import ToolAnnotations
 
 app.tool(name="paren")((later_one))
@@ -1412,7 +1412,7 @@ def snake_nested():
 	}
 }
 
-func TestSlice1LowLevelServerSubclassSelfIdentity(t *testing.T) {
+func TestLowLevelServerSubclassSelfIdentity(t *testing.T) {
 	result := extract(t, map[string]string{"server.py": `from mcp.server.lowlevel import Server
 from mcp.types import Tool
 
@@ -1439,7 +1439,7 @@ class MyServer(Server):
 	}
 }
 
-func TestTier2PythonClassRegistry(t *testing.T) {
+func TestPythonClassRegistryListingAndTaint(t *testing.T) {
 	t.Run("filter-reassigned class dict, inherited execute and taint", func(t *testing.T) {
 		baseSrc := `import subprocess
 
@@ -1670,7 +1670,7 @@ class Server:
 	})
 }
 
-func TestTier2PythonBoundMethodsAndInstanceLoops(t *testing.T) {
+func TestPythonBoundMethodsAndInstanceLoops(t *testing.T) {
 	t.Run("standalone bound method and self.modules branch narrowing", func(t *testing.T) {
 		src := server + `import subprocess
 
@@ -1832,7 +1832,7 @@ async def call_tool(name, arguments):
 	})
 }
 
-func TestSlice3KwargsHelperResolution(t *testing.T) {
+func TestKwargsHelperResolution(t *testing.T) {
 	t.Run("spec kwargs helper infers def name and reports dynamic metadata", func(t *testing.T) {
 		src := `from mcp.server.fastmcp import FastMCP
 app = FastMCP("nauro")

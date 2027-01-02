@@ -26,7 +26,7 @@ import (
 
 const evalIntegrationAPIKey = "sk-integration-eval-secret-key-12345"
 
-func TestStage2EvalIntegration(t *testing.T) {
+func TestEvalCLIIntegration(t *testing.T) {
 	exe := buildEvalIntegrationCLI(t)
 	t.Run("multistep_escalation", func(t *testing.T) {
 		tag := dynamicfixture.Build(t, "stage2_multistep_vuln", "normal")

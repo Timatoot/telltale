@@ -19,7 +19,7 @@ import (
 	"github.com/Timatoot/telltale/internal/model"
 )
 
-func testV6StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte), sweepBinary string) {
+func testCrossFileAndReportingStaticE2E(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte), sweepBinary string) {
 	t.Run("unattributed leads partial vs non-MCP", func(t *testing.T) {
 		dir := t.TempDir()
 		sarifPath := filepath.Join(dir, "partial.sarif")
@@ -233,11 +233,11 @@ s.tool("xss_tool", "Check <img src=x onerror=alert(1)>", xssSchema.shape, async 
 	})
 
 	t.Run("sweep auto-interfile and lead ranking", func(t *testing.T) {
-		testV6Sweep(t, sweepBinary)
+		testAutoInterfileLeadRankingSweep(t, sweepBinary)
 	})
 }
 
-func testV6Sweep(t *testing.T, binary string) {
+func testAutoInterfileLeadRankingSweep(t *testing.T, binary string) {
 	fixtures := []string{"v6_server_prop_vuln", "v6_leads_partial", "v3_cmd_benign", "ts_coverage", "v6_leads_non_mcp"}
 	var paths []string
 	for _, name := range fixtures {

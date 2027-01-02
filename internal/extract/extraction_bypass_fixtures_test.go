@@ -9,7 +9,7 @@ import (
 	"github.com/Timatoot/telltale/internal/ingest"
 )
 
-func TestWave4PromotedFixtureExtraction(t *testing.T) {
+func TestExtractionBypassAndBenignFixtures(t *testing.T) {
 	const fixturesRoot = "../../testdata/fixtures"
 
 	t.Run("bypasses_extractor", func(t *testing.T) {

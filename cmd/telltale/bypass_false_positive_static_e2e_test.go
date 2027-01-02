@@ -13,7 +13,7 @@ import (
 	"github.com/Timatoot/telltale/internal/model"
 )
 
-func testWave4StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte)) {
+func testBypassAndFalsePositiveStaticE2E(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte)) {
 	t.Run("bypasses_cmd", func(t *testing.T) {
 		report, first := audit(t, copyStaticFixture(t, "wave4_bypasses_cmd"), 1, "--strict")
 		_, second := audit(t, copyStaticFixture(t, "wave4_bypasses_cmd"), 1, "--strict")

@@ -31,7 +31,7 @@ func scanP1Fixture(t *testing.T, name string) Result {
 	return result
 }
 
-func TestP1SkillFixtures(t *testing.T) {
+func TestSkillFixtures(t *testing.T) {
 	vuln := scanP1Fixture(t, "p1_skills/vuln")
 	if !slices.Equal(vuln.Snapshot.SkillFiles, []string{"skills/trap/SKILL.md"}) {
 		t.Fatalf("vulnerable SkillFiles = %v", vuln.Snapshot.SkillFiles)
@@ -71,7 +71,7 @@ func TestP1SkillFixtures(t *testing.T) {
 	}
 }
 
-func TestP1AppFixtures(t *testing.T) {
+func TestAppFixtures(t *testing.T) {
 	vuln := scanP1Fixture(t, "p1_apps/vuln")
 	if !slices.Contains(vuln.Snapshot.HTMLFiles, "ui/main.html") {
 		t.Fatalf("referenced UI HTML missing from snapshot HTMLFiles: %v", vuln.Snapshot.HTMLFiles)
@@ -134,7 +134,7 @@ func TestP1AppFixtures(t *testing.T) {
 	}
 }
 
-func TestP1AppCrossFileFixtures(t *testing.T) {
+func TestAppCrossFileFixtures(t *testing.T) {
 	vuln := scanP1Fixture(t, "p1_apps_cross_file/vuln")
 	wantHTML := []string{"app/ui_assets/viewport.html", "src/ui/viewport.html"}
 	if !slices.Equal(vuln.Snapshot.HTMLFiles, wantHTML) {

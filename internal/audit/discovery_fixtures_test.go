@@ -62,7 +62,7 @@ func scanTier2Fixture(t *testing.T, root, name string, matches []opengrep.SinkMa
 	return result
 }
 
-func TestTier2DiscoveryFixtureAudit(t *testing.T) {
+func TestDiscoveryFixtureAudit(t *testing.T) {
 	const fixturesRoot = "../../testdata/fixtures/tier2_discovery"
 
 	t.Run("tools_json_proxy", func(t *testing.T) {

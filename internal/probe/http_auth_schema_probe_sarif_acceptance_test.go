@@ -41,7 +41,7 @@ func validateP0SARIFSchema(t *testing.T, data []byte) {
 	}
 }
 
-func TestP0ProbeSARIFSchema(t *testing.T) {
+func TestHTTPOAuthSchemaProbeSARIFSchema(t *testing.T) {
 	t.Run("compliant 2026-07-28", func(t *testing.T) {
 		mock := newP0MockServer(t, p0Compliant, "", "")
 		tlsConfig := mock.server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
