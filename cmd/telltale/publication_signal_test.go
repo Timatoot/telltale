@@ -105,42 +105,95 @@ func TestBlockedTerminalPipeCancellation(t *testing.T) {
 		// Produce a report larger than the pipe capacity from distinct synthetic
 		// diagnostics so ScanReport.Sort / SortParseErrors does not compact them.
 		for i := range 2048 {
-			analyzer.result.ParseErrors = append(analyzer.result.ParseErrors, model.ParseError{Engine: "fixture", Reason: strconv.Itoa(i) + " " + strings.Repeat("sample ", 100)})
+			analyzer.result.ParseErrors = append(analyzer.result.ParseErrors, model.ParseError{
+				Path:   "fixture.py",
+				Engine: "fixture",
+				Reason: strconv.Itoa(i) + " " + strings.Repeat("sample ", 100),
+			})
 		}
+		ready := os.NewFile(3, "readiness")
+		realStdout := os.Stdout
+		innerR, innerW, err := os.Pipe()
+		if err != nil {
+			os.Exit(3)
+		}
+		// Route os.Stdout through a test-owned pipe so readiness is signaled
+		// explicitly once publication has completed and terminal output has
+		// started, immediately before the child blocks on the parent's pipe.
+		os.Stdout = innerW
+		go func() {
+			buf := make([]byte, 4096)
+			n, readErr := innerR.Read(buf)
+			if n > 0 {
+				_, _ = ready.Write([]byte{'R'})
+				_ = ready.Close()
+				_, _ = realStdout.Write(buf[:n])
+			}
+			if readErr == nil {
+				_, _ = io.Copy(realStdout, innerR)
+			}
+		}()
 		os.Exit(runAudit([]string{"audit", ".", "--json", "out.json"}, os.Stdout, os.Stderr, analyzer, fixtureRuntime{}))
 	}
 	dir := t.TempDir()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestBlockedTerminalPipeCancellation$") //nolint:gosec // Re-exec this test with its own process stdout.
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), childFlag+"=1")
-	out, err := cmd.StdoutPipe()
+	readyR, readyW, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd.Stderr = cmd.Stdout
-	if err := cmd.Start(); err != nil {
+	defer func() { _ = readyR.Close() }()
+	stdoutR, stdoutW, err := os.Pipe()
+	if err != nil {
+		_ = readyW.Close()
 		t.Fatal(err)
 	}
+	defer func() { _ = stdoutR.Close() }()
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), childFlag+"=1")
+	cmd.Stdout = stdoutW
+	cmd.Stderr = stdoutW
+	cmd.ExtraFiles = []*os.File{readyW}
+	if err := cmd.Start(); err != nil {
+		_ = readyW.Close()
+		_ = stdoutW.Close()
+		t.Fatal(err)
+	}
+	_ = readyW.Close()
+	_ = stdoutW.Close()
 	defer func() {
 		if cmd.ProcessState == nil {
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
 		}
 	}()
-	// The first output byte means the file replacement has happened.
-	var first [1]byte
-	if _, err := io.ReadFull(out, first[:]); err != nil {
-		t.Fatal(err)
+	var ready [1]byte
+	if _, err := io.ReadFull(readyR, ready[:]); err != nil {
+		output, _ := io.ReadAll(stdoutR)
+		t.Fatalf("child readiness: %v (output %q)", err, output)
+	}
+	if ready[0] != 'R' {
+		t.Fatalf("unexpected readiness byte %q", ready[0])
+	}
+	if _, err := os.Stat(filepath.Join(dir, "out.json")); err != nil {
+		t.Fatalf("publication artifact missing before cancellation: %v", err)
 	}
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
+	var output bytes.Buffer
+	drainDone := make(chan struct{})
+	go func() {
+		defer close(drainDone)
+		_, _ = io.Copy(&output, stdoutR)
+	}()
 	var exit *exec.ExitError
 	if err := cmd.Wait(); !errors.As(err, &exit) || exit.ExitCode() != exitFatalError {
-		t.Fatalf("interrupted publisher exit: %v", err)
+		<-drainDone
+		t.Fatalf("interrupted publisher exit: %v (output %q)", err, output.Bytes())
 	}
+	<-drainDone
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("artifacts after cancellation: %v, %v", entries, err)

@@ -9,8 +9,8 @@ import joblib
 import mako.template
 import pandas
 import yaml
+from mcp import StdioServerParameters
 from mcp.server.fastmcp import FastMCP
-from mcp.server.stdio import StdioServerParameters
 from mcp.types import TextContent
 
 app = FastMCP("sinks-and-return-leak")

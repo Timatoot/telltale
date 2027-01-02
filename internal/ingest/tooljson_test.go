@@ -194,20 +194,14 @@ const traversed = fs.readFileSync(new URL("../../outside.json", import.meta.url)
 	if err := repo.MkdirAll("src", 0o700); err != nil {
 		t.Fatal(err)
 	}
-	var refs []string
-	for i := 0; i < maxManifestFiles+2; i++ {
-		refs = append(refs, fmt.Sprintf("m%d.json", i))
-	}
-	refs = append(refs, "src/link.json", "../outside.json", "package.json", "missing.json")
 	s = snapshot(t, repo)
-	// The first pass ignores traversal/symlink and accepts only existing manifests.
-	if len(s.ManifestFiles) != 0 {
-		// src/server.ts references m0 relative to src/, so only valid ones are considered.
-		for _, m := range s.ManifestFiles {
-			if m != "m0.json" && !slices.Contains(refs, m) {
-				t.Fatalf("unexpected manifest %v", m)
-			}
-		}
+	// Only the existing in-repo reference ("../m0.json" from src/server.ts) may be
+	// snapshotted; missing, traversal, and nonexistent manifest paths are ignored.
+	if !slices.Equal(s.ManifestFiles, []string{"m0.json"}) {
+		t.Fatalf("ManifestFiles = %v, want [m0.json] (files=%v skipped=%v)", s.ManifestFiles, s.Files, s.FilesSkipped)
+	}
+	if len(s.FilesSkipped) != 0 {
+		t.Fatalf("FilesSkipped = %v, want none", s.FilesSkipped)
 	}
 	// Direct addManifestFiles enforces the 32-file cap, traversal, symlinks and noise names.
 	s2 := snapshot(t, tempRoot(t))
@@ -231,34 +225,33 @@ const traversed = fs.readFileSync(new URL("../../outside.json", import.meta.url)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(added) != maxManifestFiles || len(s2.ManifestFiles) != maxManifestFiles {
-		t.Fatalf("added=%d manifests=%d, want %d", len(added), len(s2.ManifestFiles), maxManifestFiles)
+	var allManifests []string
+	for i := 0; i < maxManifestFiles+2; i++ {
+		allManifests = append(allManifests, fmt.Sprintf("m%d.json", i))
 	}
-	if slices.Contains(s2.ManifestFiles, "contract/link.json") || slices.Contains(s2.ManifestFiles, "../outside.json") || slices.Contains(s2.ManifestFiles, "package.json") {
-		t.Fatalf("unsafe manifest copied: %v", s2.ManifestFiles)
+	slices.Sort(allManifests)
+	wantManifests := allManifests[:maxManifestFiles]
+	wantSkipped := []model.SkippedFile{
+		{Path: "contract/link.json", Reason: model.Symlink},
+		{Path: allManifests[maxManifestFiles], Reason: model.CountCap},
+		{Path: allManifests[maxManifestFiles+1], Reason: model.CountCap},
 	}
-	var hasSymlink, hasCountCap bool
-	for _, skip := range s2.FilesSkipped {
-		if skip.Path == "contract/link.json" && skip.Reason == model.Symlink {
-			hasSymlink = true
-		}
-		if skip.Reason == model.CountCap {
-			hasCountCap = true
-		}
+	if !slices.Equal(added, wantManifests) || !slices.Equal(s2.ManifestFiles, wantManifests) {
+		t.Fatalf("added=%v manifests=%v, want %v", added, s2.ManifestFiles, wantManifests)
 	}
-	if !hasSymlink || !hasCountCap {
-		t.Fatalf("expected symlink and count cap skips: %v", s2.FilesSkipped)
+	if !slices.Equal(s2.FilesSkipped, wantSkipped) {
+		t.Fatalf("skipped=%v, want %v", s2.FilesSkipped, wantSkipped)
 	}
 	if slices.Contains(s2.Files, "m0.json") {
 		t.Fatalf("manifest leaked into Files: %v", s2.Files)
 	}
 	// Idempotent re-add and direct read validation.
-	before := len(s2.FilesSkipped)
+	before := slices.Clone(s2.FilesSkipped)
 	if _, err := s2.addManifestFiles(context.Background(), repo2, many); err != nil {
 		t.Fatal(err)
 	}
-	if len(s2.FilesSkipped) != before {
-		t.Fatalf("skip entries duplicated: %d -> %d", before, len(s2.FilesSkipped))
+	if !slices.Equal(s2.FilesSkipped, before) {
+		t.Fatalf("skip entries changed on re-add: %v -> %v", before, s2.FilesSkipped)
 	}
 	if _, err := os.Stat(filepath.Join(repo2.Name(), "m0.json")); err != nil {
 		t.Fatal(err)

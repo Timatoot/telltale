@@ -2,6 +2,7 @@ package python
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/Timatoot/telltale/internal/rules"
@@ -203,6 +204,67 @@ off_srv.run(transport="sse")
 			t.Fatalf("%+v", r.Transports)
 		}
 	})
+}
+
+func TestPythonDNSRebindingHelperFixtureControl(t *testing.T) {
+	source, err := os.ReadFile("../../../testdata/fixtures/false_positive_transport_scoped/py_dns_host_origin_helper.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const helperArg = `, transport_security=host_origin_protection`
+	control := strings.Replace(string(source), helperArg, "", 1)
+	if control == string(source) {
+		t.Fatalf("fixture must pass transport_security=host_origin_protection: %s", source)
+	}
+	for _, tc := range []struct {
+		name   string
+		source string
+		dnsHit bool
+	}{
+		{name: "helper_suppresses_dns_rebinding", source: string(source)},
+		{name: "control_without_helper_triggers_dns_rebinding", source: control, dnsHit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := extract(t, map[string]string{"py_dns_host_origin_helper.py": tc.source})
+			if len(r.Transports) != 1 || len(r.ParseErrors) != 0 {
+				t.Fatalf("unexpected extraction: %+v", r)
+			}
+			tr := r.Transports[0]
+			if tr.Kind != "streamable_http" || tr.BindHost == nil || *tr.BindHost != "127.0.0.1" ||
+				tr.BindHostUnresolved || tr.DNSRebindingDisabledExplicit || tr.WildcardAllowedHosts ||
+				tr.DNSRebindingProtected != !tc.dnsHit || tr.ExplicitHostOrigin != !tc.dnsHit {
+				t.Fatalf("unexpected transport flags (wantDNS=%v): %+v", tc.dnsHit, tr)
+			}
+			var dnsTrigger string
+			var missingAuth bool
+			for _, finding := range rules.EvaluateTransports(r.Transports, false) {
+				switch finding.ID {
+				case "TRANSPORT-DNS-REBINDING":
+					if dnsTrigger != "" || len(finding.Evidence) != 1 {
+						t.Fatalf("unexpected DNS-rebinding finding: %+v", finding)
+					}
+					dnsTrigger = finding.Evidence[0].Detail
+				case "TRANSPORT-MISSING-AUTH":
+					if missingAuth || len(finding.Evidence) != 1 || finding.Evidence[0].Detail != "missing_auth" {
+						t.Fatalf("unexpected missing-auth finding: %+v", finding)
+					}
+					missingAuth = true
+				default:
+					t.Fatalf("unexpected finding: %+v", finding)
+				}
+			}
+			if !missingAuth {
+				t.Fatal("missing expected TRANSPORT-MISSING-AUTH finding")
+			}
+			if tc.dnsHit {
+				if dnsTrigger != "missing_host_origin_check" {
+					t.Fatalf("DNS-rebinding trigger = %q, want missing_host_origin_check", dnsTrigger)
+				}
+			} else if dnsTrigger != "" {
+				t.Fatalf("helper-protected transport emitted DNS-rebinding trigger %q", dnsTrigger)
+			}
+		})
+	}
 }
 
 func TestPythonDNSRebindingExplicitExtensions(t *testing.T) {

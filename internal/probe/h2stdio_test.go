@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -733,13 +735,47 @@ func TestHostH2StdioSessionKillsOnClose(t *testing.T) {
 	}
 }
 
-func TestHostH2StdioSessionStartErrors(t *testing.T) {
-	t.Parallel()
-	if _, err := startHostH2StdioSession(t.Context(), nil); err == nil {
-		t.Fatal("empty argv unexpectedly succeeded")
+func openSelfFDs(t *testing.T) map[string]int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatalf("read /proc/self/fd: %v", err)
 	}
-	if _, err := startHostH2StdioSession(t.Context(), []string{"/nonexistent/telltale-h2-target"}); err == nil {
-		t.Fatal("missing executable unexpectedly started")
+	targets := make(map[string]int, len(entries))
+	for _, entry := range entries {
+		target, err := os.Readlink("/proc/self/fd/" + entry.Name())
+		if err != nil {
+			continue // Descriptor closed between listing and inspection.
+		}
+		targets[target]++
+	}
+	return targets
+}
+
+func TestHostH2StdioSessionStartErrors(t *testing.T) {
+	// Not parallel: /proc/self/fd inspections must not race with descriptors
+	// opened by other tests in this package.
+	before := openSelfFDs(t)
+	session, err := startHostH2StdioSession(t.Context(), nil)
+	if session != nil || err == nil || err.Error() != "probe: --unsafe-host-stdio requires --stdio-cmd" {
+		t.Fatalf("empty argv: session=%v err=%v", session, err)
+	}
+	for target, count := range openSelfFDs(t) {
+		if count > before[target] {
+			t.Fatalf("empty argv leaked file descriptor target %q: before=%d after=%d", target, before[target], count)
+		}
+	}
+	for range 8 {
+		session, err = startHostH2StdioSession(t.Context(), []string{"/nonexistent/telltale-h2-target"})
+		if session != nil || err == nil || !strings.Contains(err.Error(), "probe: start --stdio-cmd:") ||
+			!errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("missing executable: session=%v err=%v", session, err)
+		}
+	}
+	for target, count := range openSelfFDs(t) {
+		if count > before[target] {
+			t.Fatalf("missing executable leaked file descriptor target %q: before=%d after=%d", target, before[target], count)
+		}
 	}
 }
 
