@@ -6,20 +6,31 @@ This document defines the canonical verification commands, required security-bou
 
 ## 1. Canonical Verification Gate Commands
 
-Run these gates from the repository root (`CGO_ENABLED=1` required for Tree-sitter):
+Run these gates from the repository root (`CGO_ENABLED=1` required for Tree-sitter). The canonical agent verification loop is tiered in the `Makefile`:
+
+| Tier | Command | Target | Exact Steps |
+| :--- | :--- | :--- | :--- |
+| **Fast** | `make verify-fast` | `<15s` | `go test -count=1 ./...`, `go run ./scripts/testlint`, `bash scripts/check-docs.sh`. |
+| **Full** | `make verify-full` | `<60s` | `go test -race -count=1 -shuffle=on ./...`, `golangci-lint run ./...`, `golangci-lint run --build-tags=staticacceptance ./...`, `golangci-lint run --build-tags=integration ./...`, `go test -tags=staticacceptance -run='^$' ./...`, `go test -tags=integration -run='^$' ./...`, `go run ./scripts/testlint`, `bash scripts/check-docs.sh`. |
+| **Deep** | `make verify-deep` | — | Static acceptance suites (`TestOpengrepIntegration`, `TestSARIFSchema`, `TestStaticE2E`, `TestHeldOutCorpus`, `Test.*ProbeSARIFSchema`), `bash scripts/check-mutation.sh`, `bash scripts/check-test-diff.sh`. |
+
+Individual gates:
 
 | Gate | Command | Scope |
 | :--- | :--- | :--- |
 | **Build** | `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep` | Both CLI binaries (`--version` / `--help` smoke checks). |
 | **Unit Suite** | `CGO_ENABLED=1 go test -race -count=1 ./...` | Unit, mock-probe (`httptest`/`io.Pipe`), and compile-time import-isolation tests; some untagged tests invoke local host tools (`go`, `/bin/sh`, `cat`, `sleep`, `printf`), with zero external network calls. |
-| **Lint & Format** | `golangci-lint fmt ./... && golangci-lint run ./... && golangci-lint run --build-tags=staticacceptance ./...` | Zero lint issues across default and acceptance-tagged builds. |
+| **Lint & Format** | `golangci-lint fmt ./... && golangci-lint run ./... && golangci-lint run --build-tags=staticacceptance ./... && golangci-lint run --build-tags=integration ./...` | Zero lint issues across default, acceptance-tagged, and integration-tagged builds. |
+| **Compile-Only Tagged Checks** | `go test -tags=staticacceptance -run='^$' ./... && go test -tags=integration -run='^$' ./...` | Verifies every tagged test package compiles without executing tests. |
+| **Test Integrity Linter** | `go run ./scripts/testlint` | Parses every `*_test.go` across all build tags: fails on assertion-free `Test*` functions, unauthorized `t.Skip*`, and unauthorized `time.Sleep`; prints exact allowlist entry/site counts. |
 | **Opengrep Rules** | `opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules` | Validates and tests every embedded Python and TS/JS YAML rule. |
 | **SARIF `2.1.0` Validation** | `bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema && go test -tags=staticacceptance -race -count=1 -run 'Test.*ProbeSARIFSchema' ./internal/probe` | Offline `check-jsonschema` validation against vendored `sarif-2.1.0.schema.json` across static, live-probe, and H2-stdio reports. |
 | **Static E2E & Opengrep** | `bash scripts/check-acceptance.sh ./internal/opengrep TestOpengrepIntegration && bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E` | Positive/negative static fixture pairs (including prompts/instructions, tool chains, transport/OAuth/sampling, and return-side secret leaks), cross-checkout determinism, policy exit codes, sweep ranking, and `--interfile` / `--taint-intrafile`. |
 | **Held-Out OSS Corpus** | `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus` | Pinned real-world OSS MCP repos (`testdata/corpus/expectations.json`): zero parse errors, reviewed finding identities, zero `proven` false positives. |
 | **Stage 2 Evaluation Unit Suite** | `CGO_ENABLED=1 go test -race -count=1 ./internal/eval/...` | Hermetic loader, LLM wire/SSRF/budget, static-seeded escalation & `eval_summary`, decoy/honeytoken harness, and runner orchestration tests using mock providers and `httptest`. |
 | **Live Rootless Podman** | `go test -tags=integration -race -count=1 ./internal/h2stdio/... ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...` | Requires local Rootless Podman `≥ 5.0` (`crun`, cgroup v2) and preloaded `python:3.12-alpine` + `node:22-alpine`. Verifies container isolation, Stage 1 oracles, H2-over-stdio, Stage 2 `telltale eval` against local `httptest` mock LLMs, and zero leaked containers or temp dirs. |
-| **Test Diff Hygiene** | `bash scripts/check-test-diff.sh` | Hard-fails on added `t.Skip*`/`//nolint`/non-canonical build tags or untracked violating test files; exits `2` with `REVIEW_NEEDED` when existing test lines are removed. |
+| **Mutation Baseline** | `bash scripts/check-mutation.sh --core` or `bash scripts/check-mutation.sh --diff [BASE]` | Scoped `gremlins` mutation testing over configured core packages or changed non-CLI/config/logging packages; reports per-package killed/lived/timed-out/not-covered counts, mutation score, and surviving hotspots without enforcing a score threshold yet. |
+| **Test Diff Hygiene** | `bash scripts/check-test-diff.sh` | Hard-fails on added `t.Skip*`/`//nolint`/non-canonical build tags or untracked violating test files; exits `2` with `REVIEW_NEEDED` when existing test lines are removed. Any modification, deletion, or addition under `testdata/corpus/` (including `testdata/corpus/expectations.json`) exits `2` with `CORPUS_REVIEW_REQUIRED` for explicit human review. |
 | **Documentation Hygiene** | `bash scripts/check-docs.sh` | Verifies no stray archive/plan references and all relative Markdown links resolve. |
 
 ---
@@ -43,5 +54,9 @@ Run these gates from the repository root (`CGO_ENABLED=1` required for Tree-sitt
 ## 3. Test Hygiene Invariants
 
 * **Offline by default:** `go test ./...` (without build tags) must pass with zero network access and zero Podman daemon; untagged probe/CLI tests invoke local host tools (`go`, `/bin/sh`, `cat`, `sleep`, `printf`) and mock probes use `httptest` and `io.Pipe`.
+* **No assertion-free tests:** `go run ./scripts/testlint` requires every top-level `Test*` function across default, `staticacceptance`, and `integration` build tags to reach a `t.Error*`/`t.Fatal*`/`t.Fail*` assertion directly or through a local `*testing.T`/`testing.TB` helper; unauthorized `t.Skip*` and `time.Sleep` calls require explicit file+func+reason allowlist entries.
 * **No silent weakening:** `scripts/check-test-diff.sh` enforces zero `t.Skip*`, non-canonical build tags, or `//nolint` suppressions in test diffs.
+* **Held-out corpus protection:** Any modification, deletion, or addition under `testdata/corpus/` (including `testdata/corpus/expectations.json`) is blocked with exit `2` (`CORPUS_REVIEW_REQUIRED`) for explicit human review; never edit the corpus to make tests pass.
+* **Rule registry completeness:** `internal/rules/registry_completeness_test.go`, `internal/probe/registry_completeness_test.go`, and `internal/eval/registry_completeness_test.go` assert every registered finding ID has valid non-empty catalog metadata, a living-documentation table entry, and an active `*_test.go` or `testdata/fixtures/` reference; eval reuses static/probe IDs rather than maintaining a separate catalog.
+* **Mutation baseline:** `scripts/check-mutation.sh` runs `gremlins` with `.gremlins.yml` at zero score thresholds to capture per-package killed/lived/timed-out/not-covered counts and surviving-mutant hotspots; it never modifies `go.mod`/`go.sum`.
 * **No leaked containers:** After `-tags=integration` runs, `podman --remote=false ps -a --filter label=telltale.run` must return zero containers.

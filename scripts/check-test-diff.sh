@@ -6,6 +6,30 @@ if [[ "${1:-}" == "--staged" ]]; then
   MODE="staged"
 fi
 
+# 0. The held-out OSS corpus is protected input, not a test expectation file
+# to edit when results drift. Any tracked or staged change, plus any untracked
+# file in worktree mode, blocks automated completion for explicit human review.
+if [[ "$MODE" == "staged" ]]; then
+  CORPUS_DIFF_CMD=(git diff --cached --name-status -- 'testdata/corpus/')
+else
+  CORPUS_DIFF_CMD=(git diff HEAD --name-status -- 'testdata/corpus/')
+fi
+corpus_changes="$("${CORPUS_DIFF_CMD[@]}" || true)"
+if [[ "$MODE" == "worktree" ]]; then
+  untracked_corpus="$(git ls-files --others --exclude-standard -- 'testdata/corpus/' || true)"
+  while IFS= read -r corpus_file; do
+    [[ -z "$corpus_file" ]] && continue
+    corpus_changes+=$'\n'"??"$'\t'"$corpus_file"
+  done <<< "$untracked_corpus"
+fi
+if [[ -n "$corpus_changes" ]]; then
+  echo "BLOCKED: testdata/corpus/ is a protected held-out corpus; modifications require explicit human review."
+  echo "CORPUS_REVIEW_REQUIRED: review every changed file under testdata/corpus/ (including testdata/corpus/expectations.json) before proceeding."
+  printf '%s\n' "$corpus_changes"
+  echo "TEST_DIFF_REVIEW_REQUIRED: held-out corpus edits are never auto-approved."
+  exit 2
+fi
+
 if [[ "$MODE" == "staged" ]]; then
   DIFF_CMD=(git diff --cached --unified=0 -- '*_test.go' 'internal/testutil/**' 'testdata/corpus/expectations.json')
 else

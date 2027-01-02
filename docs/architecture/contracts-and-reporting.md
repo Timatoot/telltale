@@ -153,7 +153,7 @@ All `telltale probe` URL, `--era`, `--active-conformance`, `--token-*`, `--wrong
 
 ## 5. Finding Catalogs & SARIF Mapping
 
-Code registries in `internal/rules/` (static), `internal/probe/catalog.go` (live probe), `internal/verify/` (Stage 1 runtime), `internal/eval/` (Stage 2 runtime), and `pkg/*` are authoritative for exact finding IDs, severities, CWE/OWASP/SEP mappings, and check IDs.
+Code registries in `internal/rules/` (static), `internal/probe/catalog.go` (live probe), and `pkg/*` are authoritative for exact finding IDs, severities, CWE/OWASP/SEP mappings, and check IDs. `internal/verify/` (Stage 1 runtime) and `internal/eval/` (Stage 2 runtime) reuse those registered finding IDs without a separate finding catalog.
 
 ### Schema `1.2` Frozen Finding IDs
 
@@ -204,6 +204,150 @@ Look up exact IDs, severities, CWE/OWASP/SEP mappings, and check IDs directly in
 | **Shared offline/live `pkg/*` analyzers** (`SCHEMA-*`, `SKILL-*`, `APP-*`) | `pkg/{schemalint,skillaudit,appaudit}/`, `internal/rules/pkg_adapter.go`, `internal/probe/catalog.go` | Static: `proven` (deterministic) / `suspected` (`SKILL-LETHAL-TRIFECTA`); live probe: `runtime` / `confirmed`. | Static (`not_run` / `not_applicable`) or live probe |
 | **Live HTTP, OAuth, session, extensions, cards, webhooks & H2-stdio** (`HTTP-*`, `AUTH-*`, `TASK-*`, `ELICIT-*`, `MRTR-*`, `CARD-*`, `EVENT-*`, `H2STDIO-*`) | `internal/probe/catalog.go` | `origin: runtime`, `static_status: none`, `dynamic_status: confirmed`, `location: nil`. | Live probe only |
 | **Dynamic rug-pull & behavioral poisoning** (`POISON-STATEFUL-RUG-PULL`, `POISON-BEHAVIORAL-EXFIL`) | `internal/rules/poison.go`, `internal/rules/transport.go` (`DYN-01`/`EVAL-01`) | `origin: runtime`, `static_status: none`, `dynamic_status: confirmed`, `location: nil`. | Stage 1 & Stage 2 (`rug-pull`) / Stage 2 (`poison`) |
+
+### Complete Registered Rule Index
+
+Every registered static and live-probe finding ID is listed below with its catalog metadata. The code registries remain authoritative for the full title, summary, remediation, CWE/OWASP/spec mapping, and fingerprint contracts; `internal/rules/registry_completeness_test.go` and `internal/probe/registry_completeness_test.go` verify this index stays in sync.
+
+**Static rule catalog (`internal/rules/`):**
+
+| Rule ID | Severity | Family | Registry |
+| :--- | :--- | :--- | :--- |
+| `APP-CSP-ORIGIN-INVALID` | medium | app_security | `appCatalog` |
+| `APP-DESTRUCTIVE-TOOL-VISIBLE` | high | app_security | `appCatalog` |
+| `APP-DOM-XSS-OR-POSTMESSAGE` | high | app_security | `appCatalog` |
+| `APP-MISPLACED-PERMISSIONS` | medium | app_security | `appCatalog` |
+| `APP-UNSAFE-INLINE-CSP` | high | app_security | `appCatalog` |
+| `AUTH-WIF-SPIFFE-INVALID` | medium | auth_security | `wifCatalog` |
+| `CHAIN-SHARED-STATE-SINK` | high | tool_chain | `chainCatalog` |
+| `CHAIN-WRITE-EXEC` | high | tool_chain | `chainCatalog` |
+| `CMD-ARG-INJECTION` | high | command_injection | `catalog` |
+| `CMD-CODE-EVAL` | high | command_injection | `catalog` |
+| `CMD-INJECTION` | high | command_injection | `catalog` |
+| `CONTRACT-DESTRUCTIVE-MUTATION` | high | contract_mismatch | `catalog` |
+| `CONTRACT-OPENWORLD-NETWORK` | medium | contract_mismatch | `catalog` |
+| `CONTRACT-READONLY-WRITE` | high | contract_mismatch | `catalog` |
+| `ENV-DYNAMIC-LOOKUP` | high | env_leak | `catalog` |
+| `ENV-VARIABLE-EXPOSURE` | high | env_leak | `catalog` |
+| `FS-PATH-TRAVERSAL` | high | filesystem_escape | `catalog` |
+| `FS-PATH-TRAVERSAL-DELETE` | high | filesystem_escape | `catalog` |
+| `FS-PATH-TRAVERSAL-WRITE` | high | filesystem_escape | `catalog` |
+| `FS-WEAK-PATH-GUARD` | medium | filesystem_escape | `catalog` |
+| `POISON-BEHAVIORAL-EXFIL` | high | poisoning | `catalog` |
+| `POISON-CROSS-TOOL-MISLEAD` | medium | poisoning | `catalog` |
+| `POISON-HIDDEN-EXFIL` | high | poisoning | `catalog` |
+| `POISON-INVISIBLE-UNICODE` | high | poisoning | `catalog` |
+| `POISON-PROMPT-OVERRIDE` | medium | poisoning | `catalog` |
+| `POISON-PROMPT-TEMPLATE` | high | poisoning | `poisonSurfaceCatalog` |
+| `POISON-RUNTIME-DRIFT` | medium | poisoning | `catalog` |
+| `POISON-SERVER-INSTRUCTIONS` | high | poisoning | `poisonSurfaceCatalog` |
+| `POISON-STATEFUL-RUG-PULL` | high | poisoning | `catalog` |
+| `SAMPLING-CONTEXT-OVERSHARE` | high | sampling_security | `catalog` |
+| `SAMPLING-CONTEXT-THISSERVER` | low | sampling_security | `catalog` |
+| `SAMPLING-SYSTEM-PROMPT-TAINT` | high | sampling_security | `catalog` |
+| `SAMPLING-UNBOUNDED-TOOL-LOOP` | medium | sampling_security | `catalog` |
+| `SCHEMA-DOS-LIMIT` | medium | schema_hygiene | `catalog` |
+| `SCHEMA-HYGIENE-VIOLATION` | medium | schema_hygiene | `catalog` |
+| `SCHEMA-REDOS-PATTERN` | high | schema_hygiene | `catalog` |
+| `SCHEMA-REMOTE-REF` | high | schema_hygiene | `catalog` |
+| `SCHEMA-URI-TEMPLATE-AMBIGUOUS` | medium | schema_hygiene | `catalog` |
+| `SCHEMA-XMCP-HEADER-INVALID` | medium | schema_hygiene | `catalog` |
+| `SCHEMA-XMCP-HEADER-SENSITIVE` | high | schema_hygiene | `catalog` |
+| `SECRET-RETURN-LEAK` | high | env_leak | `catalog` |
+| `SKILL-FRONTMATTER-PRIVILEGE-TRAP` | high | skill_security | `skillCatalog` |
+| `SKILL-LETHAL-TRIFECTA` | critical | skill_security | `skillCatalog` |
+| `SKILL-MALICIOUS-PRIMITIVE` | high | skill_security | `skillCatalog` |
+| `SKILL-NONPORTABLE-HARNESS-KEY` | low | skill_security | `skillCatalog` |
+| `SQL-INJECTION` | high | sql_injection | `catalog` |
+| `SSRF-REDIRECT-BYPASS` | high | ssrf | `catalog` |
+| `SSRF-UNRESTRICTED-URL` | high | ssrf | `catalog` |
+| `TRANSPORT-AUTH-FAIL-OPEN-SECRET` | high | transport_security | `catalog` |
+| `TRANSPORT-CORS-CREDENTIALS` | high | transport_security | `catalog` |
+| `TRANSPORT-DNS-REBINDING` | medium | transport_security | `catalog` |
+| `TRANSPORT-MISSING-AUTH` | medium | transport_security | `catalog` |
+| `TRANSPORT-OAUTH-CONSENT-COOKIE-WEAK` | medium | transport_security | `catalog` |
+| `TRANSPORT-OAUTH-INSECURE-CONFIG` | medium | transport_security | `catalog` |
+| `TRANSPORT-OAUTH-MISSING-AUDIENCE` | high | transport_security | `catalog` |
+| `TRANSPORT-OAUTH-OPEN-REDIRECT` | high | transport_security | `catalog` |
+| `TRANSPORT-OAUTH-QUERY-TOKEN` | medium | transport_security | `catalog` |
+| `TRANSPORT-OAUTH-TOKEN-PASSTHROUGH` | medium | transport_security | `catalog` |
+| `TRANSPORT-SESSION-ID-WEAK` | medium | transport_security | `catalog` |
+| `TRANSPORT-SHARED-SERVER-INSTANCE` | high | transport_security | `catalog` |
+| `TRANSPORT-UNAUTH-EXPOSED` | high | transport_security | `catalog` |
+| `TRANSPORT-WIF-STATIC-SECRET` | high | transport_security | `wifCatalog` |
+| `TRANSPORT-WILDCARD-CORS` | medium | transport_security | `catalog` |
+| `TRANSPORT-WS-MISSING-ORIGIN` | high | transport_security | `catalog` |
+
+**Live probe finding catalog (`internal/probe/catalog.go`):**
+
+| Finding ID | Check ID | Severity | Family |
+| :--- | :--- | :--- | :--- |
+| `APP-CSP-ORIGIN-INVALID` | `EXT-05` | medium | app_security |
+| `APP-DESTRUCTIVE-TOOL-VISIBLE` | `EXT-05` | high | app_security |
+| `APP-DOM-XSS-OR-POSTMESSAGE` | `EXT-05` | high | app_security |
+| `APP-MISPLACED-PERMISSIONS` | `EXT-05` | medium | app_security |
+| `APP-UNSAFE-INLINE-CSP` | `EXT-05` | high | app_security |
+| `AUTH-AS-METADATA-INSECURE` | `AUTH-02` | high | auth_security |
+| `AUTH-AUDIENCE-BYPASS` | `AUTH-03` | critical | auth_security |
+| `AUTH-CIMD-NONCOMPLIANT` | `AUTH-04` | high | auth_security |
+| `AUTH-DCR-DEPRECATED` | `AUTH-05` | medium | auth_security |
+| `AUTH-DCR-SSRF-JWKS` | `AUTH-05` | high | auth_security |
+| `AUTH-DPOP-VALIDATION-BYPASS` | `AUTH-06` | critical | auth_security |
+| `AUTH-IDJAG-LEAKED-IDP-LIST` | `AUTH-07` | medium | auth_security |
+| `AUTH-IDJAG-REFRESH-ISSUED` | `AUTH-07` | high | auth_security |
+| `AUTH-PRM-INVALID` | `AUTH-01` | high | auth_security |
+| `AUTH-SESSION-AS-AUTH` | `AUTH-09` | critical | auth_security |
+| `AUTH-SESSION-CROSS-PRINCIPAL-HIJACK` | `AUTH-09` | high | auth_security |
+| `AUTH-SESSION-ID-PREDICTABLE` | `AUTH-09` | high | auth_security |
+| `AUTH-TOKEN-VALIDATION-BYPASS` | `AUTH-03` | critical | auth_security |
+| `AUTH-WIF-SPIFFE-INVALID` | `AUTH-08` | medium | auth_security |
+| `CARD-CONTRACT-INVALID` | `CARD-01` | medium | http_conformance |
+| `CARD-CROSS-DOMAIN-HOP` | `CARD-02` | high | http_conformance |
+| `CARD-SECRET-HEADER-PHISHING` | `CARD-02` | high | auth_security |
+| `CARD-STALE-WELLKNOWN-PATH` | `CARD-01` | low | http_conformance |
+| `ELICIT-PAYLOAD-UNSAFE` | `EXT-04` | high | extension_security |
+| `ELICIT-RETIRED-OR-UNGATED` | `EXT-03` | medium | extension_security |
+| `EVENT-PROTOCOL-DRIFT` | `EVT-01` | medium | extension_security |
+| `EVENT-WEBHOOK-REPLAY-OR-TTL` | `EVT-03` | medium | extension_security |
+| `EVENT-WEBHOOK-SIGNATURE-WEAK` | `EVT-03` | high | extension_security |
+| `EVENT-WEBHOOK-SSRF-OR-HTTP` | `EVT-02` | critical | extension_security |
+| `H2STDIO-SETTINGS-DOS-UNBOUNDED` | `H2-02` | medium | http_conformance |
+| `H2STDIO-STDOUT-POLLUTION` | `H2-01` | high | http_conformance |
+| `HTTP-ALLOWED-HOSTS-LEAK` | `HTTP-01` | low | http_conformance |
+| `HTTP-CACHE-CONTRACT-INVALID` | `HTTP-06` | medium | http_conformance |
+| `HTTP-CACHE-HEADER-MISMATCH` | `HTTP-06` | medium | http_conformance |
+| `HTTP-CACHE-SCOPE-DRIFT` | `HTTP-06` | high | http_conformance |
+| `HTTP-CACHE-TENANT-LEAK` | `HTTP-06` | critical | http_conformance |
+| `HTTP-CROSS-CLIENT-LEAK` | `HTTP-08` | critical | http_conformance |
+| `HTTP-DNS-REBINDING-HOST` | `HTTP-01` | high | http_conformance |
+| `HTTP-DNS-REBINDING-ORIGIN` | `HTTP-01` | high | http_conformance |
+| `HTTP-HEADER-BODY-SMUGGLING` | `HTTP-04` | high | http_conformance |
+| `HTTP-LEGACY-ENDPOINT-DRIFT` | `HTTP-07` | high | http_conformance |
+| `HTTP-ORIGIN-REQUIRED-FOR-NONBROWSER` | `HTTP-01` | low | http_conformance |
+| `HTTP-STALE-DRAFT-ERROR-CODE` | `HTTP-04` | low | http_conformance |
+| `HTTP-STATELESS-METHOD-DRIFT` | `HTTP-02` | medium | http_conformance |
+| `HTTP-STATELESS-SESSION-HONORED` | `HTTP-03` | medium | http_conformance |
+| `MRTR-TAMPERABLE-OR-REPLAYABLE` | `EXT-03` | critical | extension_security |
+| `MRTR-UNSIGNED-REQUEST-STATE` | `EXT-03` | high | extension_security |
+| `POISON-PROMPT-TEMPLATE` | `POI-01` | high | poisoning |
+| `POISON-SERVER-INSTRUCTIONS` | `POI-01` | high | poisoning |
+| `SCHEMA-DOS-LIMIT` | `SCH-01` | medium | schema_hygiene |
+| `SCHEMA-HYGIENE-VIOLATION` | `SCH-03` | medium | schema_hygiene |
+| `SCHEMA-REDOS-PATTERN` | `SCH-02` | high | schema_hygiene |
+| `SCHEMA-REMOTE-REF` | `SCH-01` | high | schema_hygiene |
+| `SCHEMA-URI-TEMPLATE-AMBIGUOUS` | `SCH-02` | medium | schema_hygiene |
+| `SCHEMA-XMCP-HEADER-INVALID` | `HTTP-05` | medium | schema_hygiene |
+| `SCHEMA-XMCP-HEADER-SENSITIVE` | `HTTP-05` | high | schema_hygiene |
+| `SKILL-DYNAMIC-RESOURCES` | `SKL-01` | medium | skill_security |
+| `SKILL-FRONTMATTER-PRIVILEGE-TRAP` | `SKL-02` | high | skill_security |
+| `SKILL-INTEGRITY-MISMATCH` | `SKL-01` | high | skill_security |
+| `SKILL-LETHAL-TRIFECTA` | `SKL-03` | critical | skill_security |
+| `SKILL-MALICIOUS-PRIMITIVE` | `SKL-03` | high | skill_security |
+| `SKILL-NONPORTABLE-HARNESS-KEY` | `SKL-02` | low | skill_security |
+| `TASK-CROSS-PRINCIPAL-ORACLE` | `EXT-02` | high | extension_security |
+| `TASK-ID-PREDICTABLE` | `EXT-02` | high | extension_security |
+| `TASK-PROTOCOL-DRIFT` | `EXT-01` | medium | extension_security |
+| `TRANSPORT-WIF-STATIC-SECRET` | `AUTH-08` | high | transport_security |
 
 ### SARIF `2.1.0` Mapping Rules
 

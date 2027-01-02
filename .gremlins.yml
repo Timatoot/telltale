@@ -1,0 +1,25 @@
+# Scoped gremlins configuration for scripts/check-mutation.sh.
+# Stage 4 captures a mutation baseline only: thresholds stay at 0 so surviving
+# mutants are reported for Stage 5 targeting rather than failing the gate.
+silent: false
+
+unleash:
+  test-selection: true
+  exclude-files:
+    - "_test\\.go$"
+    - "^cmd/"
+    - "^internal/version/"
+    - "^internal/config/"
+    - "^internal/testutil/"
+    - "^scripts/"
+    - "(^|/)log(ging)?/"
+  threshold:
+    efficacy: 0
+    mutant-coverage: 0
+    min-mutants: 0
+
+mutants:
+  invert-bitwise:
+    enabled: false
+  invert-loopctrl:
+    enabled: false
