@@ -17,10 +17,21 @@ Usage: scripts/check-mutation.sh [--core | --diff [BASE]]
   -h, --help     Show this help.
 
 Uses the standalone gremlins binary and .gremlins.yml. It never modifies
-go.mod or go.sum. Stage 4 captures a baseline: mutation-score thresholds
-remain 0 and the script prints per-package counts plus surviving hotspots.
+go.mod or go.sum. Locked per-package mutation-score floors are enforced for
+the core packages in --core mode and whenever a core package is included in
+--diff mode; non-core --diff packages are informational.
 EOF
 }
+
+declare -A core_floors=(
+  [internal/canary]=95
+  [internal/model]=92
+  [internal/extract/facts]=88
+  [internal/rules]=88
+  [pkg/schemalint]=85
+  [pkg/skillaudit]=85
+  [pkg/appaudit]=88
+)
 
 MODE="core"
 DIFF_BASE="HEAD"
@@ -136,6 +147,14 @@ else
   mapfile -t targets < <(printf '%s\n' "${targets[@]}" | sort)
 fi
 
+floor_args=()
+for target in "${targets[@]}"; do
+  name="${target#./}"
+  if [[ -n "${core_floors[$name]:-}" ]]; then
+    floor_args+=("$name=${core_floors[$name]}")
+  fi
+done
+
 report_dir="$(mktemp -d "${TMPDIR:-/tmp}/telltale-mutation.XXXXXX")"
 trap 'rm -rf "$report_dir"' EXIT
 report="$report_dir/report.json"
@@ -153,13 +172,18 @@ if [[ ! -s "$report" ]]; then
   exit 1
 fi
 
-python3 - "$report" "$ROOT" <<'PY'
+python_status=0
+python3 - "$report" "$ROOT" "${floor_args[@]}" <<'PY' || python_status=$?
 import collections
 import json
 import os
 import sys
 
 report_path, root = sys.argv[1], sys.argv[2]
+floors = {}
+for spec in sys.argv[3:]:
+    name, _, value = spec.partition("=")
+    floors[name] = float(value)
 with open(report_path, encoding="utf-8") as fh:
     report = json.load(fh)
 
@@ -192,15 +216,16 @@ for entry in report.get("files", []):
             })
 
 schema = report.get("schema_version", "?")
-print(f"Mutation baseline (gremlins schema_version={schema})")
-print("Score = killed / (killed + lived); baseline only, no mutation threshold enforced.")
+print(f"Mutation report (gremlins schema_version={schema})")
+print("Score = killed / (killed + lived); core packages must meet locked floors, non-core diff packages are informational.")
 header = f"{'Package':<38} {'Killed':>7} {'Lived':>7} {'TimedOut':>9} {'NotCovered':>11} {'NotViable':>9} {'Skipped':>8} {'Score%':>8}"
 print(header)
 print("-" * len(header))
 
 totals = collections.Counter()
-for pkg in sorted(by_pkg):
-    counts = by_pkg[pkg]
+failures = []
+for pkg in sorted(set(by_pkg) | set(floors)):
+    counts = by_pkg.get(pkg, collections.Counter())
     killed = counts["KILLED"]
     lived = counts["LIVED"]
     timed_out = counts["TIMED_OUT"] + counts["RUN_TIMED_OUT"]
@@ -210,6 +235,9 @@ for pkg in sorted(by_pkg):
     scored = killed + lived
     score = (100.0 * killed / scored) if scored else 0.0
     print(f"{pkg:<38} {killed:>7} {lived:>7} {timed_out:>9} {not_covered:>11} {not_viable:>9} {skipped:>8} {score:>8.1f}")
+    floor = floors.get(pkg)
+    if floor is not None and score < floor:
+        failures.append((pkg, score, floor))
     totals["KILLED"] += killed
     totals["LIVED"] += lived
     totals["TIMED_OUT"] += timed_out
@@ -252,6 +280,14 @@ else:
         if item["original"] or item["mutated"]:
             print(f"    - {item['original']}")
             print(f"    + {item['mutated']}")
+
+if failures:
+    for pkg, score, floor in failures:
+        print(f"FAIL: {pkg} score {score:.1f}% < floor {floor:g}%")
+    sys.exit(1)
 PY
 
+if [[ "$python_status" -ne 0 ]]; then
+  exit "$python_status"
+fi
 exit "$gremlins_status"

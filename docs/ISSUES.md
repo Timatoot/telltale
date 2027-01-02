@@ -1,8 +1,9 @@
 # Telltale Open Review Issues
 
-**1 open issue** (0 ready to work on, 1 blocked upstream) and **1 closed as won't-fix** (kept for reference). All 21 previously completed review items have been verified and removed.
+**2 open issues** (1 ready to work on, 1 blocked upstream) and **1 closed as won't-fix** (kept for reference). All 21 previously completed review items have been verified and removed.
 
 > **How an agent should use this file:**
+> - Ready work: `REV-3` (`pkg/appaudit` shorthand destructuring false positive in pure JSON-RPC handler analysis).
 > - Resume `REV-1` once upstream grammar releases or the pending source examples become available.
 > - After any fix, run:
 >   - `go test -race -count=1 ./...`
@@ -21,7 +22,7 @@
 | Priority / Status | Open | IDs |
 | :--- | --- | :--- |
 | **Ready — High-Priority Gaps & False Positives** | 0 | — |
-| **Ready — Medium-Priority Gaps, Precision & Perf** | 0 | — |
+| **Ready — Medium-Priority Gaps, Precision & Perf** | 1 | `REV-3` |
 | **Ready — Low-Priority Gaps** | 0 | — |
 | **Blocked — Upstream Grammar & Source Access** | 1 | `REV-1` |
 | **Closed — Won't Fix (kept for reference)** | 1 | `REV-2` |
@@ -32,6 +33,30 @@
 | :--- | :--- |
 | **TS/JS Extractor** (`internal/extract/typescript/`) | `REV-1` |
 | **Ingestion & Snapshot** (`internal/ingest/`) | `REV-2` |
+| **MCP App Audit** (`pkg/appaudit/`) | `REV-3` |
+
+---
+
+## Ready
+
+### REV-3 — Medium — JSON-RPC pure-dispatch analysis misses shorthand `const { data } = event;`
+
+- **Location:** `pkg/appaudit/html.go:1453` (`isPureJSONRPCResponseDispatch`, third `usesData` regex).
+- **Symptom:** A pure JSON-RPC response handler that obtains its message data via shorthand destructuring is classified as non-pure (`isPureJSONRPCResponseDispatch == false`):
+
+  ```ts
+  window.addEventListener("message", (event) => {
+    const { data } = event;
+    const p = pendingRequests.get(data.id);
+    if (p) p.resolve(data.result);
+  });
+  ```
+
+  `findMessageHandlers` then marks the handler finding `sink=true` instead of a sinkless pure JSON-RPC dispatch, so it can also emit the paired `APP-UNSAFE-INLINE-CSP` finding under the default unsafe-inline CSP.
+- **Root cause:** The third `usesData` regex in `pkg/appaudit/html.go:1453` uses `(?:[:,}=]|$)` as the key terminator and then requires another closing `\}` before `= <param>`. For shorthand destructuring (`const { data } = event;`), `(?:[:,}=]|$)` consumes the only `}`, leaving no second `\}` for the rest of the pattern. Colon destructuring (`const { data: payload } = event;`) matches and is classified correctly.
+- **Impact:** Precision false positive (no security bypass / missed-finding risk): valid handlers using standard shorthand destructuring trigger spurious `APP-DOM-XSS-OR-POSTMESSAGE` and potentially `APP-UNSAFE-INLINE-CSP` findings. Workaround: use `const { data: payload } = event;` or direct `event.data` access.
+- **Reproduction (verified during Stage 5C-2 mutation hardening):** Direct call to `isPureJSONRPCResponseDispatch` with `parsedHandler{ok: true, rawParams: "event", body: "const { data } = event; const p = pendingRequests.get(data.id); if (p) p.resolve(data.result);"}` returns `false`, while the colon-form body `"const { data: payload } = event; const p = pendingRequests.get(payload.id); if (p) p.resolve(payload.result);"` returns `true`. No production code was changed in Stage 5C-2.
+- **Fix direction:** Replace or broaden the destructuring `usesData` regex to accept shorthand, renamed, and defaulted `data` bindings (for example by scanning destructuring entries with `hasDestructuredKey` / `parseDestructureEntry` instead of the current `(?:[:,}=]|$)` plus mandatory trailing `\}` combination). Add regression tests for shorthand, renamed, defaulted, and non-`data` destructuring, then rerun `bash scripts/check-mutation.sh --core` to hold the `pkg/appaudit` 88% mutation floor.
 
 ---
 
