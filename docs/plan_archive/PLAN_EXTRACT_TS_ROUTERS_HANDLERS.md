@@ -236,7 +236,7 @@ golangci-lint run ./internal/extract/typescript/...
 
 - **Depends on:** Slices 1, 2, 3, 4
 - **Implementation checklist:**
-  - [x] `[CREATE]` Positive and negative synthetic fixtures under `testdata/fixtures/ts_routers_v8/` (covering `allTools.map(...)` + `switch (name)` + delegated `dispatchToolCall(api, request)`, `buildTools(cat)` + `wrap(t.run)`, `Object.freeze` + `toolCategories` + `'tools/list'`/`'tools/call'`, `HANDLERS[tool.name]` loop, and `makeReadHandlers().foo` cross-file handler resolution, with vulnerable and benign tools).
+  - [x] `[CREATE]` Positive and negative synthetic fixtures under `testdata/fixtures/ts_routers_handlers/` (covering `allTools.map(...)` + `switch (name)` + delegated `dispatchToolCall(api, request)`, `buildTools(cat)` + `wrap(t.run)`, `Object.freeze` + `toolCategories` + `'tools/list'`/`'tools/call'`, `HANDLERS[tool.name]` loop, and `makeReadHandlers().foo` cross-file handler resolution, with vulnerable and benign tools).
   - [x] `[MODIFY]` Living docs (in-place present-tense edits ONLY — no milestone/slice tags or `PLAN_*` links):
     - `docs/architecture/cross-file-discovery.md` §4.1, §4.2, §4.3 (document raw `'tools/list'`/`'tools/call'`, array `.map(...)` projections, `Object.freeze` & category-object flattening, computed-key tables & `createHandler`, loop-body `HANDLERS[tool.name]`/`wrap(t.run)`/forwarding arrow unrolling, and cross-file return-object handler resolution).
     - `docs/architecture/static-pipeline.md` §3.1 (mention return-object factory handler resolution).

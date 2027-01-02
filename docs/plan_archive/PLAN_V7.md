@@ -187,7 +187,7 @@ flowchart TD
   - [x] `[MODIFY]` `internal/audit/leads.go` (exclude medium-severity `fs-weak-guard` from high-confidence `unattributed_leads` so partial-repo leads stay strictly high-severity taint sinks)
   - [x] `[MODIFY]` `internal/extract/python/sinks.go`, `internal/extract/typescript/sinks.go` (callee enrichment for `fs-weak-guard`)
   - [x] `[MODIFY]` `internal/rules/v3_rules_test.go`, `internal/opengrep/rules_integration_test.go`
-  - [x] Upgrade existing v1–v6 TS/JS benign fixtures (`ts_fs_benign`, `v3_fs_mut_benign`, `v3_resources_benign`, `v6_ts_schemas_benign`) to `fs.realpathSync` confinement so they remain 0-finding symlink-safe controls.
+  - [x] Upgrade existing v1–v6 TS/JS benign fixtures (`ts_fs_benign`, `fs_mutation_source_benign`, `resources_source_benign`, `ts_schemas_benign`) to `fs.realpathSync` confinement so they remain 0-finding symlink-safe controls.
 
 #### Implementation Details
 1. **Closed-enum `GuardReason` classifications (`fs-weak-guard`):**
@@ -314,10 +314,10 @@ flowchart TD
 - **Parallelizable with:** None (integration gate)
 - **Target files:**
   - [x] `[CREATE]` Synthetic positive & negative fixtures under `testdata/fixtures/`:
-    - [x] `v7_cmd_arg_vuln/` & `v7_cmd_arg_benign/` (Python + TS/JS: CVE-2025-68144 `git` flag injection, `tar`/`ssh`/`curl`/`find`/Playwright args vs `--` / `startswith("-")` / fixed-prefix `--author=` controls)
-    - [x] `v7_weak_path_vuln/` & `v7_weak_path_benign/` (Python + TS/JS: CVE-2025-53109 Node lexical `path.resolve` without `realpath`, CVE-2025-53110 prefix collision without sep, `naive_dotdot_strip`, overlap deduplication vs `fs.realpath` + `Path.resolve` controls)
-    - [x] `v7_ssrf_v7_vuln/` & `v7_ssrf_v7_benign/` (Python + TS/JS: cross-file `ApiClient`/`HttpClient` class fetchers, `axios.create()`, `page.goto`, `urllib3`, `SSRF-REDIRECT-BYPASS` on IP-guarded default-follow clients vs `allow_redirects=False`/`redirect: "manual"`/`httpx` default/literal host allowlist controls)
-    - [x] `v7_transport_oauth_vuln/` & `v7_transport_oauth_benign/` (Python + TS/JS: cross-file Express/FastAPI app+listen, env-default `0.0.0.0`, CVE-2025-49596 unauthenticated loopback + reflected CORS + credentials, CVE-2026-33032 unauthenticated mounted HTTP/SSE route, OAuth open redirect / insecure `http://` metadata / `"plain"` PKCE / token passthrough vs authenticated, strict-CORS, HTTPS/S256 OAuth controls)
+    - [x] `cmd_arg_guards_vuln/` & `cmd_arg_guards_benign/` (Python + TS/JS: CVE-2025-68144 `git` flag injection, `tar`/`ssh`/`curl`/`find`/Playwright args vs `--` / `startswith("-")` / fixed-prefix `--author=` controls)
+    - [x] `weak_path_guard_vuln/` & `weak_path_guard_benign/` (Python + TS/JS: CVE-2025-53109 Node lexical `path.resolve` without `realpath`, CVE-2025-53110 prefix collision without sep, `naive_dotdot_strip`, overlap deduplication vs `fs.realpath` + `Path.resolve` controls)
+    - [x] `ssrf_redirect_vuln/` & `ssrf_redirect_benign/` (Python + TS/JS: cross-file `ApiClient`/`HttpClient` class fetchers, `axios.create()`, `page.goto`, `urllib3`, `SSRF-REDIRECT-BYPASS` on IP-guarded default-follow clients vs `allow_redirects=False`/`redirect: "manual"`/`httpx` default/literal host allowlist controls)
+    - [x] `transport_oauth_crossfile_vuln/` & `transport_oauth_crossfile_benign/` (Python + TS/JS: cross-file Express/FastAPI app+listen, env-default `0.0.0.0`, CVE-2025-49596 unauthenticated loopback + reflected CORS + credentials, CVE-2026-33032 unauthenticated mounted HTTP/SSE route, OAuth open redirect / insecure `http://` metadata / `"plain"` PKCE / token passthrough vs authenticated, strict-CORS, HTTPS/S256 OAuth controls)
   - [x] `[MODIFY]` `cmd/telltale/static_e2e_test.go` + `[CREATE]` `cmd/telltale/v7_static_e2e_test.go` (`TestStaticE2E/v7` verifying all positive/negative fixture pairs, byte-identical determinism across checkout roots, overlap deduplication, and `telltale-sweep` ranking)
   - [x] `[MODIFY]` `internal/report/schema_acceptance_test.go` (`TestSARIFSchema` offline validation across all v7 fixture directories)
   - [x] `[MODIFY]` `testdata/corpus/expectations.json` & `testdata/corpus/MANIFEST.md` (source-review every new finding emitted across all 14 vendored corpus repos; confirm zero `proven` false positives)

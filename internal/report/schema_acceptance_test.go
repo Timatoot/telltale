@@ -150,21 +150,92 @@ func validateFixtureSuiteSARIF(t *testing.T, schema string) {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	var fixtures []string
-	for _, suite := range []struct {
-		glob string
-		want int
+	seen := make(map[string]bool)
+	for _, group := range []struct {
+		names []string
+		want  int
 	}{
-		{"../../testdata/fixtures/v3_*", 13},
-		{"../../testdata/fixtures/v6_*", 8},
-		{"../../testdata/fixtures/v7_*", 8},
-		{"../../testdata/fixtures/wave4_*", 9},
-		{"../../testdata/fixtures/rev22_*", 2},
+		{
+			[]string{
+				"callchain_alias",
+				"cmd_source_benign",
+				"cmd_source_vuln",
+				"fs_mutation_source_benign",
+				"fs_mutation_source_vuln",
+				"resources_source_benign",
+				"resources_source_vuln",
+				"sql_source_benign",
+				"sql_source_vuln",
+				"ssrf_source_benign",
+				"ssrf_source_vuln",
+				"transport_auth_benign",
+				"transport_auth_vuln",
+			},
+			13,
+		},
+		{
+			[]string{
+				"leads_non_mcp",
+				"leads_partial",
+				"routers_benign",
+				"routers_vuln",
+				"server_propagation_benign",
+				"server_propagation_vuln",
+				"ts_schemas_benign",
+				"ts_schemas_vuln",
+			},
+			8,
+		},
+		{
+			[]string{
+				"cmd_arg_guards_benign",
+				"cmd_arg_guards_vuln",
+				"ssrf_redirect_benign",
+				"ssrf_redirect_vuln",
+				"transport_oauth_crossfile_benign",
+				"transport_oauth_crossfile_vuln",
+				"weak_path_guard_benign",
+				"weak_path_guard_vuln",
+			},
+			8,
+		},
+		{
+			[]string{
+				"bypasses_cmd",
+				"bypasses_eval_fs",
+				"bypasses_extractor",
+				"bypasses_sql_ssrf",
+				"false_negative_benign",
+				"false_negative_vuln",
+				"false_positive_benign",
+				"false_positive_transport_benign",
+				"false_positive_transport_scoped",
+			},
+			9,
+		},
+		{
+			[]string{
+				"powershell_benign",
+				"powershell_vuln",
+			},
+			2,
+		},
 	} {
-		found, err := filepath.Glob(suite.glob)
-		if err != nil || len(found) != suite.want {
-			t.Fatalf("glob %s: got %d (%v), want %d, err=%v", suite.glob, len(found), found, suite.want, err)
+		if len(group.names) != group.want {
+			t.Fatalf("fixture group: got %d (%v), want %d", len(group.names), group.names, group.want)
 		}
-		fixtures = append(fixtures, found...)
+		for _, name := range group.names {
+			if seen[name] {
+				t.Fatalf("duplicate fixture %q", name)
+			}
+			seen[name] = true
+			fixture := filepath.Join("../../testdata/fixtures", name)
+			info, err := os.Stat(fixture)
+			if err != nil || !info.IsDir() {
+				t.Fatalf("fixture %s: missing directory (err=%v)", fixture, err)
+			}
+			fixtures = append(fixtures, fixture)
+		}
 	}
 	for _, fixture := range fixtures {
 		t.Run(filepath.Base(fixture), func(t *testing.T) {

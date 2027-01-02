@@ -235,7 +235,7 @@ golangci-lint run ./internal/probe/... ./internal/rules/...
 - **Depends on:** Slices 1–4
 - **Implementation checklist:**
   - [x] `[CREATE]` `internal/probe/p2_e2e_test.go` — offline `httptest.NewTLSServer` + `io.Pipe` E2E tests covering Server Cards, Events/Webhooks + ephemeral TLS callback harness, HTTP/2-over-stdio, and DPoP/ID-JAG/SPIFFE, verifying Canonical JSON `1.3` and SARIF `2.1.0` via `check-jsonschema`.
-  - [x] `[CREATE]` `testdata/fixtures/p2_wif/` — positive (invalid SPIFFE URI + hardcoded WIF `client_secret`) and negative (valid `spiffe://prod.example.org/ns/mcp/sa/server` + env-loaded credentials) static fixtures.
+  - [x] `[CREATE]` `testdata/fixtures/wif/` — positive (invalid SPIFFE URI + hardcoded WIF `client_secret`) and negative (valid `spiffe://prod.example.org/ns/mcp/sa/server` + env-loaded credentials) static fixtures.
   - [x] `[CREATE]` `internal/h2stdio/integration_test.go` (`//go:build integration`) — Rootless Podman integration test running a disposable offline H2-over-stdio server image (`--network=none`) to prove sandbox isolation fidelity.
   - [x] `[MODIFY]` `docs/SPEC.md`, `docs/architecture/live-probe.md`, `docs/architecture/contracts-and-reporting.md`, `docs/architecture/test-matrix.md` — sync all P2 finding IDs, CLI flags, and release-gate evidence.
 

@@ -74,7 +74,7 @@ func tier2ByID(t *testing.T, tools []model.ToolFact) map[string]model.ToolFact {
 }
 
 func TestDiscoveryFixtures(t *testing.T) {
-	const fixturesRoot = "../../testdata/fixtures/tier2_discovery"
+	const fixturesRoot = "../../testdata/fixtures/discovery_fixtures"
 
 	t.Run("tools_json_proxy", func(t *testing.T) {
 		root := filepath.Join(fixturesRoot, "tools_json_proxy")

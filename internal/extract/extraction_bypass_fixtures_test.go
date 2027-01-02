@@ -13,7 +13,7 @@ func TestExtractionBypassAndBenignFixtures(t *testing.T) {
 	const fixturesRoot = "../../testdata/fixtures"
 
 	t.Run("bypasses_extractor", func(t *testing.T) {
-		snap, err := ingest.CreateSnapshot(t.Context(), filepath.Join(fixturesRoot, "wave4_bypasses_extractor"), t.TempDir())
+		snap, err := ingest.CreateSnapshot(t.Context(), filepath.Join(fixturesRoot, "bypasses_extractor"), t.TempDir())
 		if err != nil {
 			t.Fatalf("create snapshot: %v", err)
 		}
@@ -62,14 +62,14 @@ func TestExtractionBypassAndBenignFixtures(t *testing.T) {
 		tools      int
 		transports int
 	}{
-		{"wave4_bypasses_cmd", 11, 10},
-		{"wave4_bypasses_eval_fs", 19, 13},
-		{"wave4_bypasses_sql_ssrf", 7, 7},
-		{"wave4_fp_benign", 41, 35},
-		{"wave4_fp_transport_benign", 4, 4},
-		{"wave4_fp_transport_scoped", 13, 13},
-		{"wave4_fn_vuln", 53, 9},
-		{"wave4_fn_benign", 43, 9},
+		{"bypasses_cmd", 11, 10},
+		{"bypasses_eval_fs", 19, 13},
+		{"bypasses_sql_ssrf", 7, 7},
+		{"false_positive_benign", 41, 35},
+		{"false_positive_transport_benign", 4, 4},
+		{"false_positive_transport_scoped", 13, 13},
+		{"false_negative_vuln", 53, 9},
+		{"false_negative_benign", 43, 9},
 	} {
 		t.Run(tc.dir, func(t *testing.T) {
 			snap, err := ingest.CreateSnapshot(t.Context(), filepath.Join(fixturesRoot, tc.dir), t.TempDir())

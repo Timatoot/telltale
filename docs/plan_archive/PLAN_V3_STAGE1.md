@@ -481,13 +481,13 @@ flowchart TD
 - **Depends on:** Slice 10, Slice 11
 - **Parallelizable with:** None (final Stage 1 hunting checkpoint gate)
 - **Target files (24+ total — 6 Modify, 18+ Create):**
-  - `[CREATE]` `testdata/fixtures/v3_cmd_vuln/{server.py,src/index.ts}` & `testdata/fixtures/v3_cmd_benign/{server.py,src/index.ts}`
-  - `[CREATE]` `testdata/fixtures/v3_fs_mut_vuln/{server.py,src/index.ts}` & `testdata/fixtures/v3_fs_mut_benign/{server.py,src/index.ts}`
-  - `[CREATE]` `testdata/fixtures/v3_ssrf_vuln/{server.py,src/index.ts}` & `testdata/fixtures/v3_ssrf_benign/{server.py,src/index.ts}`
-  - `[CREATE]` `testdata/fixtures/v3_sql_vuln/{server.py,src/index.ts}` & `testdata/fixtures/v3_sql_benign/{server.py,src/index.ts}`
-  - `[CREATE]` `testdata/fixtures/v3_resources_vuln/{server.py,src/index.ts}` & `testdata/fixtures/v3_resources_benign/{server.py,src/index.ts}`
-  - `[CREATE]` `testdata/fixtures/v3_transport_vuln/{server.py,src/index.ts}` & `testdata/fixtures/v3_transport_benign/{server.py,src/index.ts}`
-  - `[CREATE]` `testdata/fixtures/v3_callchain_alias/{server.py,helper.py,tsconfig.json,src/index.ts,src/core/exec.ts}`
+  - `[CREATE]` `testdata/fixtures/cmd_source_vuln/{server.py,src/index.ts}` & `testdata/fixtures/cmd_source_benign/{server.py,src/index.ts}`
+  - `[CREATE]` `testdata/fixtures/fs_mutation_source_vuln/{server.py,src/index.ts}` & `testdata/fixtures/fs_mutation_source_benign/{server.py,src/index.ts}`
+  - `[CREATE]` `testdata/fixtures/ssrf_source_vuln/{server.py,src/index.ts}` & `testdata/fixtures/ssrf_source_benign/{server.py,src/index.ts}`
+  - `[CREATE]` `testdata/fixtures/sql_source_vuln/{server.py,src/index.ts}` & `testdata/fixtures/sql_source_benign/{server.py,src/index.ts}`
+  - `[CREATE]` `testdata/fixtures/resources_source_vuln/{server.py,src/index.ts}` & `testdata/fixtures/resources_source_benign/{server.py,src/index.ts}`
+  - `[CREATE]` `testdata/fixtures/transport_auth_vuln/{server.py,src/index.ts}` & `testdata/fixtures/transport_auth_benign/{server.py,src/index.ts}`
+  - `[CREATE]` `testdata/fixtures/callchain_alias/{server.py,helper.py,tsconfig.json,src/index.ts,src/core/exec.ts}`
   - `[MODIFY]` `testdata/fixtures/README.md`
   - `[MODIFY]` `cmd/telltale/static_e2e_test.go`
   - `[MODIFY]` `cmd/telltale/corpus_test.go`

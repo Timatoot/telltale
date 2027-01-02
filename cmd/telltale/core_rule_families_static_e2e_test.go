@@ -30,11 +30,19 @@ func testCoreRuleFamiliesStaticE2E(t *testing.T, audit func(*testing.T, string, 
 		"resources": {},
 		"transport": {},
 	}
+	fixtureNames := map[string]map[string]string{
+		"cmd":       {"vuln": "cmd_source_vuln", "benign": "cmd_source_benign"},
+		"fs_mut":    {"vuln": "fs_mutation_source_vuln", "benign": "fs_mutation_source_benign"},
+		"ssrf":      {"vuln": "ssrf_source_vuln", "benign": "ssrf_source_benign"},
+		"sql":       {"vuln": "sql_source_vuln", "benign": "sql_source_benign"},
+		"resources": {"vuln": "resources_source_vuln", "benign": "resources_source_benign"},
+		"transport": {"vuln": "transport_auth_vuln", "benign": "transport_auth_benign"},
+	}
 	var fixtures []string
 	scans := make(map[string]model.ScanReport)
 	for _, family := range []string{"cmd", "fs_mut", "ssrf", "sql", "resources", "transport"} {
 		for _, control := range []string{"vuln", "benign"} {
-			fixture := "v3_" + family + "_" + control
+			fixture := fixtureNames[family][control]
 			fixtures = append(fixtures, fixture)
 			t.Run(fixture, func(t *testing.T) {
 				want := make(map[string]string)
@@ -128,7 +136,7 @@ func testCoreRuleFamiliesStaticE2E(t *testing.T, audit func(*testing.T, string, 
 			})
 		}
 	}
-	fixtures = append(fixtures, "v3_callchain_alias")
+	fixtures = append(fixtures, "callchain_alias")
 	t.Run("callchain_alias", func(t *testing.T) {
 		var original []model.Finding
 		for _, interfile := range []bool{false, true} {
@@ -137,8 +145,8 @@ func testCoreRuleFamiliesStaticE2E(t *testing.T, audit func(*testing.T, string, 
 				if interfile {
 					flags = append(flags, "--interfile")
 				}
-				scan, first := audit(t, copyStaticFixture(t, "v3_callchain_alias"), 1, flags...)
-				_, second := audit(t, copyStaticFixture(t, "v3_callchain_alias"), 1, flags...)
+				scan, first := audit(t, copyStaticFixture(t, "callchain_alias"), 1, flags...)
+				_, second := audit(t, copyStaticFixture(t, "callchain_alias"), 1, flags...)
 				if !bytes.Equal(first, second) || scan.Tool.InterfileEnabled != interfile {
 					t.Fatal("interfile mode or determinism mismatch")
 				}
@@ -166,7 +174,7 @@ func testCoreRuleFamiliesStaticE2E(t *testing.T, audit func(*testing.T, string, 
 					}
 				} else {
 					original = scan.Findings
-					scans["v3_callchain_alias"] = scan
+					scans["callchain_alias"] = scan
 				}
 			})
 		}
@@ -259,11 +267,11 @@ func testCoreSweepReportParity(t *testing.T, binary string, fixtures []string, s
 			if !bytes.Equal(a, b) || saved.SchemaVersion != "1.3" {
 				t.Fatalf("per-repo report mismatch: %s", row.Repository)
 			}
-			if row.Repository == "v3_cmd_benign" && row.Unannotated != 3 {
+			if row.Repository == "cmd_source_benign" && row.Unannotated != 3 {
 				t.Fatalf("missing benign argv reconnaissance: %+v", row)
 			}
 		}
-		if result.Repositories[0].Repository != "v3_cmd_vuln" {
+		if result.Repositories[0].Repository != "cmd_source_vuln" {
 			t.Fatal("unexpected top-ranked fixture")
 		}
 	}

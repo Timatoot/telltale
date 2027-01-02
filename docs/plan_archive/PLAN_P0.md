@@ -371,7 +371,7 @@ golangci-lint run ./...
 - **Depends on:** Slices 1–6
 - **Implementation checklist:**
   - [x] `[CREATE]` `internal/probe/p0_e2e_test.go` — end-to-end `telltale probe` CLI tests against in-process mock `httptest.NewTLSServer` targets: (1) fully compliant `2026-07-28` server (exit `0`, zero findings), (2) vulnerable `2026-07-28` server triggering every P0 finding class (exit `1`, valid Canonical JSON `1.3`, valid SARIF `2.1.0` via `check-jsonschema`, valid HTML with zero XSS, zero leaked `--token-a`/`--token-b`), (3) legacy `2025-11-25` server auto-negotiated cleanly.
-  - [x] `[CREATE]` `testdata/fixtures/p0_schemalint/` — positive & negative static schema fixtures (remote `$ref`, ReDoS regex, `x-mcp-header` PII/invalid, benign schema).
+  - [x] `[CREATE]` `testdata/fixtures/schemalint/` — positive & negative static schema fixtures (remote `$ref`, ReDoS regex, `x-mcp-header` PII/invalid, benign schema).
   - [x] `[MODIFY]` `docs/SPEC.md`, `docs/architecture/live-probe.md`, `docs/architecture/contracts-and-reporting.md`, `docs/architecture/test-matrix.md` — record all P0 finding IDs, SARIF mappings, and release-gate evidence.
 
 #### P0 Release Gate

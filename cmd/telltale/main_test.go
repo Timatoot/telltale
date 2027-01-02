@@ -1106,7 +1106,7 @@ func TestTransportAuditCLI(t *testing.T) {
 		out := t.TempDir()
 		var stdout, stderr bytes.Buffer
 		code := runAudit([]string{
-			"audit", "../../testdata/fixtures/v3_transport_vuln", "--no-color",
+			"audit", "../../testdata/fixtures/transport_auth_vuln", "--no-color",
 			"--json", filepath.Join(out, "r.json"),
 			"--sarif", filepath.Join(out, "r.sarif"),
 			"--html", filepath.Join(out, "r.html"),
@@ -1153,7 +1153,7 @@ func TestTransportAuditCLI(t *testing.T) {
 		out := t.TempDir()
 		var stdout, stderr bytes.Buffer
 		code := runAudit([]string{
-			"audit", "../../testdata/fixtures/v3_transport_benign", "--strict", "--no-color",
+			"audit", "../../testdata/fixtures/transport_auth_benign", "--strict", "--no-color",
 			"--json", filepath.Join(out, "r.json"),
 		}, &stdout, &stderr, fixtureAnalyzer{}, fixtureRuntime{})
 		if code != 3 || stderr.Len() != 0 {
@@ -1182,7 +1182,7 @@ func TestTransportAuditCLI(t *testing.T) {
 		}}
 		var stdout, stderr bytes.Buffer
 		code := runAudit([]string{
-			"audit", "../../testdata/fixtures/v3_transport_vuln", "--verify", "--image", "fixture",
+			"audit", "../../testdata/fixtures/transport_auth_vuln", "--verify", "--image", "fixture",
 			"--strict", "--fail-on", "critical", "--no-color",
 			"--json", filepath.Join(out, "r.json"),
 		}, &stdout, &stderr, fixtureAnalyzer{}, runtime)

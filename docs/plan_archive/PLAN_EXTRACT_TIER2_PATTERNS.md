@@ -218,7 +218,7 @@ golangci-lint run ./internal/extract/python/...
 
 - **Depends on:** Slices 1, 2, 3
 - **Implementation checklist:**
-  - [x] `[CREATE]` Positive & negative synthetic fixtures under `testdata/fixtures/tier2_discovery/`:
+  - [x] `[CREATE]` Positive & negative synthetic fixtures under `testdata/fixtures/discovery_fixtures/`:
     - `tools_json_proxy/` (TS `tools.json` proxy with poisoned tool description -> `POISON-PROMPT-OVERRIDE` + benign control; Python `Server(on_list_tools=..., on_call_tool=...)` + `tools.json` + `ROUTES` with vulnerable tool).
     - `nestjs_mcp/` (`@rekog/mcp-nest` `@McpController` + `@Tool` with vulnerable tool and benign control).
     - `py_class_registry/` (`pal-mcp` class-instance dict + `mcpcap` `self.modules` loop with vulnerable and benign tools).

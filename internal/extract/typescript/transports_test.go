@@ -172,8 +172,8 @@ func TestTransportFixtures(t *testing.T) {
 			auth, dns, cors bool
 			findings        int
 		}{
-			{"v3_transport_benign", "0.0.0.0", true, true, false, 0},
-			{"v3_transport_vuln", "127.0.0.1", false, false, true, 3},
+			{"transport_auth_benign", "0.0.0.0", true, true, false, 0},
+			{"transport_auth_vuln", "127.0.0.1", false, false, true, 3},
 		} {
 			t.Run(ext+"/"+tc.fixture, func(t *testing.T) {
 				src, err := os.ReadFile("../../../testdata/fixtures/" + tc.fixture + "/src/index.ts")

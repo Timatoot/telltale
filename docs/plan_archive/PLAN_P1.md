@@ -338,8 +338,8 @@ golangci-lint run ./internal/probe/...
 
 - **Depends on:** Slices 1–5
 - **Implementation checklist:**
-  - [x] `[CREATE]` `testdata/fixtures/p1_skills/` — positive (`allowed-tools: *`, `` !`cmd` ``, `PostToolUse` hook, 3-bit Lethal Trifecta, `curl|sh`, `MEMORY.md` tamper) and negative (clean narrow `SKILL.md` with only 2 of 3 bits) fixtures for `telltale audit`.
-  - [x] `[CREATE]` `testdata/fixtures/p1_apps/` — positive (`unsafe-inline` + `innerHTML` + `postMessage('*')` + destructive tool default visibility) and negative (strict CSP + clean HTML + `visibility: ["model"]`) fixtures.
+  - [x] `[CREATE]` `testdata/fixtures/skills/` — positive (`allowed-tools: *`, `` !`cmd` ``, `PostToolUse` hook, 3-bit Lethal Trifecta, `curl|sh`, `MEMORY.md` tamper) and negative (clean narrow `SKILL.md` with only 2 of 3 bits) fixtures for `telltale audit`.
+  - [x] `[CREATE]` `testdata/fixtures/mcp_apps/` — positive (`unsafe-inline` + `innerHTML` + `postMessage('*')` + destructive tool default visibility) and negative (strict CSP + clean HTML + `visibility: ["model"]`) fixtures.
   - [x] `[CREATE]` `internal/probe/p1_e2e_test.go` — offline `httptest.NewTLSServer` E2E tests covering compliant vs vulnerable Skills, MCP Apps, Tasks, and MRTR/Elicitation servers, validating Canonical JSON `1.3` and SARIF `2.1.0` via `check-jsonschema`.
   - [x] `[MODIFY]` `docs/SPEC.md`, `docs/architecture/live-probe.md`, `docs/architecture/contracts-and-reporting.md`, `docs/architecture/test-matrix.md` — sync all P1 finding IDs, `go.mod` `golang.org/x/net` note, and release-gate evidence.
 

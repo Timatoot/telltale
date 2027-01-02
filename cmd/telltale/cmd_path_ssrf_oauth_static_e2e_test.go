@@ -21,15 +21,15 @@ import (
 
 func testCmdPathSSRFOAuthStaticE2E(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte), sweepBinary string) {
 	t.Run("cmd_arg", func(t *testing.T) {
-		vuln, first := audit(t, copyStaticFixture(t, "v7_cmd_arg_vuln"), 1, "--strict")
-		_, second := audit(t, copyStaticFixture(t, "v7_cmd_arg_vuln"), 1, "--strict")
+		vuln, first := audit(t, copyStaticFixture(t, "cmd_arg_guards_vuln"), 1, "--strict")
+		_, second := audit(t, copyStaticFixture(t, "cmd_arg_guards_vuln"), 1, "--strict")
 		if !bytes.Equal(first, second) {
-			t.Fatal("v7_cmd_arg_vuln canonical JSON changed across checkout paths")
+			t.Fatal("cmd_arg_guards_vuln canonical JSON changed across checkout paths")
 		}
 		wantLangs := []string{model.LangJavaScript, model.LangPython, model.LangTypeScript}
 		if !vuln.Summary.CoverageComplete || vuln.Coverage.FilesScanned != 3 || vuln.Coverage.ToolsDiscovered != 12 ||
 			!slices.Equal(vuln.Target.Languages, wantLangs) {
-			t.Fatalf("unexpected v7_cmd_arg_vuln coverage: langs=%v coverage=%+v", vuln.Target.Languages, vuln.Coverage)
+			t.Fatalf("unexpected cmd_arg_guards_vuln coverage: langs=%v coverage=%+v", vuln.Target.Languages, vuln.Coverage)
 		}
 		want := map[string]string{
 			"py:server.py:py_git_diff":             "CMD-ARG-INJECTION",
@@ -59,26 +59,26 @@ func testCmdPathSSRFOAuthStaticE2E(t *testing.T, audit func(*testing.T, string, 
 			t.Fatalf("findings = %v, want %v", got, want)
 		}
 
-		benign, bFirst := audit(t, copyStaticFixture(t, "v7_cmd_arg_benign"), 0, "--strict")
-		_, bSecond := audit(t, copyStaticFixture(t, "v7_cmd_arg_benign"), 0, "--strict")
+		benign, bFirst := audit(t, copyStaticFixture(t, "cmd_arg_guards_benign"), 0, "--strict")
+		_, bSecond := audit(t, copyStaticFixture(t, "cmd_arg_guards_benign"), 0, "--strict")
 		if !bytes.Equal(bFirst, bSecond) {
-			t.Fatal("v7_cmd_arg_benign canonical JSON changed across checkout paths")
+			t.Fatal("cmd_arg_guards_benign canonical JSON changed across checkout paths")
 		}
 		if !benign.Summary.CoverageComplete || len(benign.Findings) != 0 || benign.Coverage.ToolsDiscovered != 11 {
-			t.Fatalf("unexpected v7_cmd_arg_benign report: findings=%+v coverage=%+v", benign.Findings, benign.Coverage)
+			t.Fatalf("unexpected cmd_arg_guards_benign report: findings=%+v coverage=%+v", benign.Findings, benign.Coverage)
 		}
 	})
 
 	t.Run("weak_path", func(t *testing.T) {
-		vuln, first := audit(t, copyStaticFixture(t, "v7_weak_path_vuln"), 1, "--strict")
-		_, second := audit(t, copyStaticFixture(t, "v7_weak_path_vuln"), 1, "--strict")
+		vuln, first := audit(t, copyStaticFixture(t, "weak_path_guard_vuln"), 1, "--strict")
+		_, second := audit(t, copyStaticFixture(t, "weak_path_guard_vuln"), 1, "--strict")
 		if !bytes.Equal(first, second) {
-			t.Fatal("v7_weak_path_vuln canonical JSON changed across checkout paths")
+			t.Fatal("weak_path_guard_vuln canonical JSON changed across checkout paths")
 		}
 		wantLangs := []string{model.LangJavaScript, model.LangPython, model.LangTypeScript}
 		if !vuln.Summary.CoverageComplete || vuln.Coverage.FilesScanned != 3 || vuln.Coverage.ToolsDiscovered != 8 ||
 			!slices.Equal(vuln.Target.Languages, wantLangs) {
-			t.Fatalf("unexpected v7_weak_path_vuln coverage: langs=%v coverage=%+v", vuln.Target.Languages, vuln.Coverage)
+			t.Fatalf("unexpected weak_path_guard_vuln coverage: langs=%v coverage=%+v", vuln.Target.Languages, vuln.Coverage)
 		}
 		want := map[string]struct {
 			rule   string
@@ -116,26 +116,26 @@ func testCmdPathSSRFOAuthStaticE2E(t *testing.T, audit func(*testing.T, string, 
 			t.Fatalf("got %d findings, want %d: %+v", len(seen), len(want), vuln.Findings)
 		}
 
-		benign, bFirst := audit(t, copyStaticFixture(t, "v7_weak_path_benign"), 0, "--strict")
-		_, bSecond := audit(t, copyStaticFixture(t, "v7_weak_path_benign"), 0, "--strict")
+		benign, bFirst := audit(t, copyStaticFixture(t, "weak_path_guard_benign"), 0, "--strict")
+		_, bSecond := audit(t, copyStaticFixture(t, "weak_path_guard_benign"), 0, "--strict")
 		if !bytes.Equal(bFirst, bSecond) {
-			t.Fatal("v7_weak_path_benign canonical JSON changed across checkout paths")
+			t.Fatal("weak_path_guard_benign canonical JSON changed across checkout paths")
 		}
 		if !benign.Summary.CoverageComplete || len(benign.Findings) != 0 || benign.Coverage.ToolsDiscovered != 6 {
-			t.Fatalf("unexpected v7_weak_path_benign report: findings=%+v coverage=%+v", benign.Findings, benign.Coverage)
+			t.Fatalf("unexpected weak_path_guard_benign report: findings=%+v coverage=%+v", benign.Findings, benign.Coverage)
 		}
 	})
 
 	t.Run("ssrf", func(t *testing.T) {
-		vuln, first := audit(t, copyStaticFixture(t, "v7_ssrf_v7_vuln"), 1, "--strict")
-		_, second := audit(t, copyStaticFixture(t, "v7_ssrf_v7_vuln"), 1, "--strict")
+		vuln, first := audit(t, copyStaticFixture(t, "ssrf_redirect_vuln"), 1, "--strict")
+		_, second := audit(t, copyStaticFixture(t, "ssrf_redirect_vuln"), 1, "--strict")
 		if !bytes.Equal(first, second) {
-			t.Fatal("v7_ssrf_v7_vuln canonical JSON changed across checkout paths")
+			t.Fatal("ssrf_redirect_vuln canonical JSON changed across checkout paths")
 		}
 		wantLangs := []string{model.LangJavaScript, model.LangPython, model.LangTypeScript}
 		if !vuln.Summary.CoverageComplete || vuln.Coverage.FilesScanned != 5 || vuln.Coverage.ToolsDiscovered != 8 ||
 			!slices.Equal(vuln.Target.Languages, wantLangs) {
-			t.Fatalf("unexpected v7_ssrf_v7_vuln coverage: langs=%v coverage=%+v", vuln.Target.Languages, vuln.Coverage)
+			t.Fatalf("unexpected ssrf_redirect_vuln coverage: langs=%v coverage=%+v", vuln.Target.Languages, vuln.Coverage)
 		}
 		want := map[string]struct {
 			rule      string
@@ -175,13 +175,13 @@ func testCmdPathSSRFOAuthStaticE2E(t *testing.T, audit func(*testing.T, string, 
 			t.Fatalf("got %d findings, want %d: %+v", len(seen), len(want), vuln.Findings)
 		}
 
-		benign, bFirst := audit(t, copyStaticFixture(t, "v7_ssrf_v7_benign"), 0, "--strict")
-		_, bSecond := audit(t, copyStaticFixture(t, "v7_ssrf_v7_benign"), 0, "--strict")
+		benign, bFirst := audit(t, copyStaticFixture(t, "ssrf_redirect_benign"), 0, "--strict")
+		_, bSecond := audit(t, copyStaticFixture(t, "ssrf_redirect_benign"), 0, "--strict")
 		if !bytes.Equal(bFirst, bSecond) {
-			t.Fatal("v7_ssrf_v7_benign canonical JSON changed across checkout paths")
+			t.Fatal("ssrf_redirect_benign canonical JSON changed across checkout paths")
 		}
 		if !benign.Summary.CoverageComplete || len(benign.Findings) != 0 || benign.Coverage.ToolsDiscovered != 9 {
-			t.Fatalf("unexpected v7_ssrf_v7_benign report: findings=%+v coverage=%+v", benign.Findings, benign.Coverage)
+			t.Fatalf("unexpected ssrf_redirect_benign report: findings=%+v coverage=%+v", benign.Findings, benign.Coverage)
 		}
 	})
 
@@ -314,15 +314,15 @@ server.registerTool(
 	})
 
 	t.Run("transport_oauth", func(t *testing.T) {
-		vuln, first := audit(t, copyStaticFixture(t, "v7_transport_oauth_vuln"), 1, "--strict")
-		_, second := audit(t, copyStaticFixture(t, "v7_transport_oauth_vuln"), 1, "--strict")
+		vuln, first := audit(t, copyStaticFixture(t, "transport_oauth_crossfile_vuln"), 1, "--strict")
+		_, second := audit(t, copyStaticFixture(t, "transport_oauth_crossfile_vuln"), 1, "--strict")
 		if !bytes.Equal(first, second) {
-			t.Fatal("v7_transport_oauth_vuln canonical JSON changed across checkout paths")
+			t.Fatal("transport_oauth_crossfile_vuln canonical JSON changed across checkout paths")
 		}
 		wantLangs := []string{model.LangPython, model.LangTypeScript}
 		if !vuln.Summary.CoverageComplete || vuln.Coverage.FilesScanned != 8 || vuln.Coverage.ToolsDiscovered != 2 ||
 			vuln.Coverage.TransportsDiscovered != 2 || !slices.Equal(vuln.Target.Languages, wantLangs) {
-			t.Fatalf("unexpected v7_transport_oauth_vuln coverage: langs=%v coverage=%+v", vuln.Target.Languages, vuln.Coverage)
+			t.Fatalf("unexpected transport_oauth_crossfile_vuln coverage: langs=%v coverage=%+v", vuln.Target.Languages, vuln.Coverage)
 		}
 		wantRules := map[string]int{
 			"TRANSPORT-UNAUTH-EXPOSED":          1,
@@ -362,14 +362,14 @@ server.registerTool(
 			}
 		}
 
-		benign, bFirst := audit(t, copyStaticFixture(t, "v7_transport_oauth_benign"), 0, "--strict")
-		_, bSecond := audit(t, copyStaticFixture(t, "v7_transport_oauth_benign"), 0, "--strict")
+		benign, bFirst := audit(t, copyStaticFixture(t, "transport_oauth_crossfile_benign"), 0, "--strict")
+		_, bSecond := audit(t, copyStaticFixture(t, "transport_oauth_crossfile_benign"), 0, "--strict")
 		if !bytes.Equal(bFirst, bSecond) {
-			t.Fatal("v7_transport_oauth_benign canonical JSON changed across checkout paths")
+			t.Fatal("transport_oauth_crossfile_benign canonical JSON changed across checkout paths")
 		}
 		if !benign.Summary.CoverageComplete || len(benign.Findings) != 0 ||
 			benign.Coverage.ToolsDiscovered != 2 || benign.Coverage.TransportsDiscovered != 2 {
-			t.Fatalf("unexpected v7_transport_oauth_benign report: findings=%+v coverage=%+v", benign.Findings, benign.Coverage)
+			t.Fatalf("unexpected transport_oauth_crossfile_benign report: findings=%+v coverage=%+v", benign.Findings, benign.Coverage)
 		}
 	})
 
@@ -380,14 +380,14 @@ server.registerTool(
 
 func testRuleFamilySweepRanking(t *testing.T, binary string) {
 	fixtures := []string{
-		"v7_cmd_arg_vuln",
-		"v7_ssrf_v7_vuln",
-		"v7_transport_oauth_vuln",
-		"v7_weak_path_vuln",
-		"v7_cmd_arg_benign",
-		"v7_weak_path_benign",
-		"v7_ssrf_v7_benign",
-		"v7_transport_oauth_benign",
+		"cmd_arg_guards_vuln",
+		"ssrf_redirect_vuln",
+		"transport_oauth_crossfile_vuln",
+		"weak_path_guard_vuln",
+		"cmd_arg_guards_benign",
+		"weak_path_guard_benign",
+		"ssrf_redirect_benign",
+		"transport_oauth_crossfile_benign",
 	}
 	var paths []string
 	for _, name := range fixtures {
@@ -437,10 +437,10 @@ func testRuleFamilySweepRanking(t *testing.T, binary string) {
 			repo           string
 			high, med, low int
 		}{
-			{"v7_cmd_arg_vuln", 12, 0, 0},
-			{"v7_ssrf_v7_vuln", 8, 0, 0},
-			{"v7_transport_oauth_vuln", 6, 6, 1},
-			{"v7_weak_path_vuln", 2, 6, 0},
+			{"cmd_arg_guards_vuln", 12, 0, 0},
+			{"ssrf_redirect_vuln", 8, 0, 0},
+			{"transport_oauth_crossfile_vuln", 6, 6, 1},
+			{"weak_path_guard_vuln", 2, 6, 0},
 		}
 		if len(result.Repositories) != len(fixtures) {
 			t.Fatalf("got %d repositories, want %d", len(result.Repositories), len(fixtures))

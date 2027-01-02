@@ -32,7 +32,7 @@ func scanP2Fixture(t *testing.T, name string) Result {
 }
 
 func TestWIFFixtures(t *testing.T) {
-	vuln := scanP2Fixture(t, "p2_wif/vuln")
+	vuln := scanP2Fixture(t, "wif/vuln")
 	byID := make(map[string][]model.Finding)
 	for _, finding := range vuln.Report.Findings {
 		byID[finding.ID] = append(byID[finding.ID], finding)
@@ -89,7 +89,7 @@ func TestWIFFixtures(t *testing.T) {
 		}
 	}
 
-	benign := scanP2Fixture(t, "p2_wif/benign")
+	benign := scanP2Fixture(t, "wif/benign")
 	if len(benign.Report.Findings) != 0 {
 		t.Fatalf("benign P2 WIF fixture findings = %+v, want none", benign.Report.Findings)
 	}

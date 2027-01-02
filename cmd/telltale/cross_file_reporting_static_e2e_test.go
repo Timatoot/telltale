@@ -24,13 +24,13 @@ func testCrossFileAndReportingStaticE2E(t *testing.T, audit func(*testing.T, str
 		dir := t.TempDir()
 		sarifPath := filepath.Join(dir, "partial.sarif")
 		htmlPath := filepath.Join(dir, "partial.html")
-		partial, first := audit(t, copyStaticFixture(t, "v6_leads_partial"), 0, "--sarif", sarifPath, "--html", htmlPath)
-		_, second := audit(t, copyStaticFixture(t, "v6_leads_partial"), 0)
+		partial, first := audit(t, copyStaticFixture(t, "leads_partial"), 0, "--sarif", sarifPath, "--html", htmlPath)
+		_, second := audit(t, copyStaticFixture(t, "leads_partial"), 0)
 		if !bytes.Equal(first, second) {
-			t.Fatal("v6_leads_partial canonical JSON changed across checkout paths")
+			t.Fatal("leads_partial canonical JSON changed across checkout paths")
 		}
 		// Partial repo still fails --strict with exit 3 (non-gating leads never become exit 1).
-		audit(t, copyStaticFixture(t, "v6_leads_partial"), 3, "--strict")
+		audit(t, copyStaticFixture(t, "leads_partial"), 3, "--strict")
 		if partial.Summary.CoverageComplete || partial.Summary.GatingCount != 0 || len(partial.Findings) != 0 ||
 			partial.Coverage.ToolsDiscovered != 0 || partial.Coverage.ResourcesDiscovered != 0 ||
 			partial.Coverage.FilesScanned != 2 ||
@@ -65,7 +65,7 @@ func testCrossFileAndReportingStaticE2E(t *testing.T, audit func(*testing.T, str
 		}
 
 		// Complete non-MCP control emits zero leads and omits unattributed_leads from JSON.
-		nonMCP, raw := audit(t, copyStaticFixture(t, "v6_leads_non_mcp"), 0, "--strict")
+		nonMCP, raw := audit(t, copyStaticFixture(t, "leads_non_mcp"), 0, "--strict")
 		if !nonMCP.Summary.CoverageComplete || len(nonMCP.Findings) != 0 || len(nonMCP.UnattributedLeads) != 0 {
 			t.Fatalf("unexpected non-MCP report: summary=%+v leads=%+v", nonMCP.Summary, nonMCP.UnattributedLeads)
 		}
@@ -75,10 +75,10 @@ func testCrossFileAndReportingStaticE2E(t *testing.T, audit func(*testing.T, str
 	})
 
 	t.Run("TS imported schemas zodToJsonSchema and AST fallback", func(t *testing.T) {
-		vuln, first := audit(t, copyStaticFixture(t, "v6_ts_schemas_vuln"), 1)
-		_, second := audit(t, copyStaticFixture(t, "v6_ts_schemas_vuln"), 1)
+		vuln, first := audit(t, copyStaticFixture(t, "ts_schemas_vuln"), 1)
+		_, second := audit(t, copyStaticFixture(t, "ts_schemas_vuln"), 1)
 		if !bytes.Equal(first, second) {
-			t.Fatal("v6_ts_schemas_vuln canonical JSON changed across checkout paths")
+			t.Fatal("ts_schemas_vuln canonical JSON changed across checkout paths")
 		}
 		wantGaps := []model.UnresolvedRegistration{
 			{Path: "src/index.ts", Line: 25, Reason: "unresolved_input_schema"},
@@ -109,8 +109,8 @@ func testCrossFileAndReportingStaticE2E(t *testing.T, audit func(*testing.T, str
 			t.Fatalf("findings = %v, want %v", got, want)
 		}
 
-		benign, _ := audit(t, copyStaticFixture(t, "v6_ts_schemas_benign"), 0)
-		audit(t, copyStaticFixture(t, "v6_ts_schemas_benign"), 3, "--strict")
+		benign, _ := audit(t, copyStaticFixture(t, "ts_schemas_benign"), 0)
+		audit(t, copyStaticFixture(t, "ts_schemas_benign"), 3, "--strict")
 		if len(benign.Findings) != 0 || benign.Coverage.ToolsDiscovered != 4 || len(benign.Coverage.UnresolvedRegistrations) != 2 {
 			t.Fatalf("unexpected benign schema report: findings=%+v coverage=%+v", benign.Findings, benign.Coverage)
 		}
@@ -122,10 +122,10 @@ func testCrossFileAndReportingStaticE2E(t *testing.T, audit func(*testing.T, str
 	})
 
 	t.Run("server propagation and cross-file const enum", func(t *testing.T) {
-		vuln, first := audit(t, copyStaticFixture(t, "v6_server_prop_vuln"), 1, "--strict")
-		_, second := audit(t, copyStaticFixture(t, "v6_server_prop_vuln"), 1, "--strict")
+		vuln, first := audit(t, copyStaticFixture(t, "server_propagation_vuln"), 1, "--strict")
+		_, second := audit(t, copyStaticFixture(t, "server_propagation_vuln"), 1, "--strict")
 		if !bytes.Equal(first, second) {
-			t.Fatal("v6_server_prop_vuln canonical JSON changed across checkout paths")
+			t.Fatal("server_propagation_vuln canonical JSON changed across checkout paths")
 		}
 		if !vuln.Summary.CoverageComplete || vuln.Coverage.FilesScanned != 12 || vuln.Coverage.ToolsDiscovered != 7 ||
 			!slices.Equal(vuln.Target.Languages, []string{model.LangPython, model.LangTypeScript}) {
@@ -151,17 +151,17 @@ func testCrossFileAndReportingStaticE2E(t *testing.T, audit func(*testing.T, str
 			t.Fatalf("findings = %v, want %v", got, want)
 		}
 
-		benign, _ := audit(t, copyStaticFixture(t, "v6_server_prop_benign"), 0, "--strict")
+		benign, _ := audit(t, copyStaticFixture(t, "server_propagation_benign"), 0, "--strict")
 		if !benign.Summary.CoverageComplete || len(benign.Findings) != 0 || benign.Coverage.ToolsDiscovered != 2 {
 			t.Fatalf("unexpected server_prop benign report: findings=%+v coverage=%+v", benign.Findings, benign.Coverage)
 		}
 	})
 
 	t.Run("static routers and bounded array loops", func(t *testing.T) {
-		vuln, first := audit(t, copyStaticFixture(t, "v6_routers_vuln"), 1, "--strict")
-		_, second := audit(t, copyStaticFixture(t, "v6_routers_vuln"), 1, "--strict")
+		vuln, first := audit(t, copyStaticFixture(t, "routers_vuln"), 1, "--strict")
+		_, second := audit(t, copyStaticFixture(t, "routers_vuln"), 1, "--strict")
 		if !bytes.Equal(first, second) {
-			t.Fatal("v6_routers_vuln canonical JSON changed across checkout paths")
+			t.Fatal("routers_vuln canonical JSON changed across checkout paths")
 		}
 		if !vuln.Summary.CoverageComplete || vuln.Coverage.FilesScanned != 7 || vuln.Coverage.ToolsDiscovered != 10 ||
 			!slices.Equal(vuln.Target.Languages, []string{model.LangPython, model.LangTypeScript}) {
@@ -188,8 +188,8 @@ func testCrossFileAndReportingStaticE2E(t *testing.T, audit func(*testing.T, str
 			t.Fatalf("findings = %v, want %v", got, want)
 		}
 
-		benign, _ := audit(t, copyStaticFixture(t, "v6_routers_benign"), 0)
-		audit(t, copyStaticFixture(t, "v6_routers_benign"), 3, "--strict")
+		benign, _ := audit(t, copyStaticFixture(t, "routers_benign"), 0)
+		audit(t, copyStaticFixture(t, "routers_benign"), 3, "--strict")
 		wantGaps := []model.UnresolvedRegistration{
 			{Path: "server.py", Line: 44, Reason: "loop_registration"},
 			{Path: "src/index.ts", Line: 34, Reason: "loop_registration"},
@@ -238,7 +238,7 @@ s.tool("xss_tool", "Check <img src=x onerror=alert(1)>", xssSchema.shape, async 
 }
 
 func testAutoInterfileLeadRankingSweep(t *testing.T, binary string) {
-	fixtures := []string{"v6_server_prop_vuln", "v6_leads_partial", "v3_cmd_benign", "ts_coverage", "v6_leads_non_mcp"}
+	fixtures := []string{"server_propagation_vuln", "leads_partial", "cmd_source_benign", "ts_coverage", "leads_non_mcp"}
 	var paths []string
 	for _, name := range fixtures {
 		p, err := filepath.Abs(filepath.Join(staticFixtures, name))
@@ -285,7 +285,7 @@ func testAutoInterfileLeadRankingSweep(t *testing.T, binary string) {
 		if err := json.Unmarshal(raw, &result); err != nil {
 			t.Fatal(err)
 		}
-		wantOrder := []string{"v6_server_prop_vuln", "v6_leads_partial", "v3_cmd_benign", "ts_coverage", "v6_leads_non_mcp"}
+		wantOrder := []string{"server_propagation_vuln", "leads_partial", "cmd_source_benign", "ts_coverage", "leads_non_mcp"}
 		var gotOrder []string
 		for _, row := range result.Repositories {
 			gotOrder = append(gotOrder, row.Repository)

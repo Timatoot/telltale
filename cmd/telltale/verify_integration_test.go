@@ -274,13 +274,13 @@ func TestVerifyTargetEnvAndStaticParityCLI(t *testing.T) {
 			wantStatus               model.DynamicStatus
 			wantReason               model.DynamicReason
 		}{
-			{"v3_ssrf_vuln/python", "v3_ssrf_vuln", "SSRF-", "python", 1, model.Skipped, model.ToolNotLive},
-			{"v3_ssrf_vuln/typescript", "v3_ssrf_vuln", "SSRF-", "typescript", 1, model.Skipped, model.ToolNotLive},
-			{"v3_ssrf_vuln/javascript", "v3_ssrf_vuln", "SSRF-", "javascript", 1, model.Skipped, model.ToolNotLive},
-			{"v3_sql_vuln/python", "v3_sql_vuln", "SQL-", "python", 1, model.NotApplicable, ""},
-			{"v3_sql_vuln/typescript", "v3_sql_vuln", "SQL-", "typescript", 1, model.NotApplicable, ""},
-			{"v3_sql_vuln/javascript", "v3_sql_vuln", "SQL-", "javascript", 1, model.NotApplicable, ""},
-			{"v3_transport_vuln", "v3_transport_vuln", "TRANSPORT-", "", 5, model.NotApplicable, ""},
+			{"ssrf_source_vuln/python", "ssrf_source_vuln", "SSRF-", "python", 1, model.Skipped, model.ToolNotLive},
+			{"ssrf_source_vuln/typescript", "ssrf_source_vuln", "SSRF-", "typescript", 1, model.Skipped, model.ToolNotLive},
+			{"ssrf_source_vuln/javascript", "ssrf_source_vuln", "SSRF-", "javascript", 1, model.Skipped, model.ToolNotLive},
+			{"sql_source_vuln/python", "sql_source_vuln", "SQL-", "python", 1, model.NotApplicable, ""},
+			{"sql_source_vuln/typescript", "sql_source_vuln", "SQL-", "typescript", 1, model.NotApplicable, ""},
+			{"sql_source_vuln/javascript", "sql_source_vuln", "SQL-", "javascript", 1, model.NotApplicable, ""},
+			{"transport_auth_vuln", "transport_auth_vuln", "TRANSPORT-", "", 5, model.NotApplicable, ""},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				flags := []string{"--strict", "--fail-on", "critical"}
@@ -289,7 +289,7 @@ func TestVerifyTargetEnvAndStaticParityCLI(t *testing.T) {
 				}
 				code := 0
 				var wantGaps []model.UnresolvedRegistration
-				if tc.repo == "v3_transport_vuln" {
+				if tc.repo == "transport_auth_vuln" {
 					code = 3
 					wantGaps = []model.UnresolvedRegistration{{Path: "server.py", Line: 6, Reason: "transport_without_surfaces"}}
 				}

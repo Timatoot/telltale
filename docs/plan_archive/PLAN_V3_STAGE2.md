@@ -471,7 +471,7 @@ flowchart TD
   - **Post-review hardening & live-test fixes:**
     - Refined `Config.RedactedTargetEnvValues()` to protect values `>= 8` bytes (excluding `{workspace}`/`/workspace` and plain lowercase ASCII words `< 16` bytes) so common startup config (`info`, `none`, `json`, `localhost`, `production`) does not trip `guardedOutput` while secrets and paths remain scrubbed and guarded.
     - Partitioned inventory `list_changed` evidence in `Orchestrator.Run` so `notifications/resources/list_changed` attaches to verified resource findings and `notifications/tools/list_changed` stays on `POISON-*` tool findings (`TestOrchestratorInventoryListChangedRouting`).
-    - Fixed `checkDynamicOutputs` in `cmd/telltale/verify_integration_test.go` to verify `f.Surface()` (HTML-escaped for HTML) instead of `f.ToolID`, and scoped `TestStage2VerifyCLI/static-only_strict_parity` per language (`--lang python`/`typescript`/`javascript`) on multi-language `v3_ssrf_vuln` and `v3_sql_vuln` fixtures (eliminating false `ambiguous_joins` from cross-language duplicate tool names while retaining all-language `v3_transport_vuln`).
+    - Fixed `checkDynamicOutputs` in `cmd/telltale/verify_integration_test.go` to verify `f.Surface()` (HTML-escaped for HTML) instead of `f.ToolID`, and scoped `TestStage2VerifyCLI/static-only_strict_parity` per language (`--lang python`/`typescript`/`javascript`) on multi-language `ssrf_source_vuln` and `sql_source_vuln` fixtures (eliminating false `ambiguous_joins` from cross-language duplicate tool names while retaining all-language `transport_auth_vuln`).
     - Added paired Python and Node.js `resource_exec_mut_suite` dynamic fixtures covering `FS-PATH-TRAVERSAL-WRITE`, `FS-PATH-TRAVERSAL-DELETE`, blind `CMD-INJECTION`, and `CMD-CODE-EVAL` over `resources/read`, and documented the ~15s practical `--timeout` floor for patched mutation/CMD targets.
   - **All Release Gate checks exited `0`:**
     - `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale` & `./cmd/telltale-sweep` → **exit `0`**
@@ -554,50 +554,50 @@ flowchart TD
   ok  	github.com/Timatoot/telltale/internal/opengrep	13.720s
   +zsh:15> bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema
   === RUN   TestSARIFSchema
-  === RUN   TestSARIFSchema/v3_callchain_alias
-  === RUN   TestSARIFSchema/v3_cmd_benign
-  === RUN   TestSARIFSchema/v3_cmd_vuln
-  === RUN   TestSARIFSchema/v3_fs_mut_benign
-  === RUN   TestSARIFSchema/v3_fs_mut_vuln
-  === RUN   TestSARIFSchema/v3_resources_benign
-  === RUN   TestSARIFSchema/v3_resources_vuln
-  === RUN   TestSARIFSchema/v3_sql_benign
-  === RUN   TestSARIFSchema/v3_sql_vuln
-  === RUN   TestSARIFSchema/v3_ssrf_benign
-  === RUN   TestSARIFSchema/v3_ssrf_vuln
-  === RUN   TestSARIFSchema/v3_transport_benign
-  === RUN   TestSARIFSchema/v3_transport_vuln
+  === RUN   TestSARIFSchema/callchain_alias
+  === RUN   TestSARIFSchema/cmd_source_benign
+  === RUN   TestSARIFSchema/cmd_source_vuln
+  === RUN   TestSARIFSchema/fs_mutation_source_benign
+  === RUN   TestSARIFSchema/fs_mutation_source_vuln
+  === RUN   TestSARIFSchema/resources_source_benign
+  === RUN   TestSARIFSchema/resources_source_vuln
+  === RUN   TestSARIFSchema/sql_source_benign
+  === RUN   TestSARIFSchema/sql_source_vuln
+  === RUN   TestSARIFSchema/ssrf_source_benign
+  === RUN   TestSARIFSchema/ssrf_source_vuln
+  === RUN   TestSARIFSchema/transport_auth_benign
+  === RUN   TestSARIFSchema/transport_auth_vuln
   --- PASS: TestSARIFSchema (35.56s)
-      --- PASS: TestSARIFSchema/v3_callchain_alias (2.65s)
-      --- PASS: TestSARIFSchema/v3_cmd_benign (2.61s)
-      --- PASS: TestSARIFSchema/v3_cmd_vuln (2.59s)
-      --- PASS: TestSARIFSchema/v3_fs_mut_benign (2.61s)
-      --- PASS: TestSARIFSchema/v3_fs_mut_vuln (2.63s)
-      --- PASS: TestSARIFSchema/v3_resources_benign (2.53s)
-      --- PASS: TestSARIFSchema/v3_resources_vuln (2.57s)
-      --- PASS: TestSARIFSchema/v3_sql_benign (2.62s)
-      --- PASS: TestSARIFSchema/v3_sql_vuln (2.65s)
-      --- PASS: TestSARIFSchema/v3_ssrf_benign (2.86s)
-      --- PASS: TestSARIFSchema/v3_ssrf_vuln (2.82s)
-      --- PASS: TestSARIFSchema/v3_transport_benign (2.71s)
-      --- PASS: TestSARIFSchema/v3_transport_vuln (2.66s)
+      --- PASS: TestSARIFSchema/callchain_alias (2.65s)
+      --- PASS: TestSARIFSchema/cmd_source_benign (2.61s)
+      --- PASS: TestSARIFSchema/cmd_source_vuln (2.59s)
+      --- PASS: TestSARIFSchema/fs_mutation_source_benign (2.61s)
+      --- PASS: TestSARIFSchema/fs_mutation_source_vuln (2.63s)
+      --- PASS: TestSARIFSchema/resources_source_benign (2.53s)
+      --- PASS: TestSARIFSchema/resources_source_vuln (2.57s)
+      --- PASS: TestSARIFSchema/sql_source_benign (2.62s)
+      --- PASS: TestSARIFSchema/sql_source_vuln (2.65s)
+      --- PASS: TestSARIFSchema/ssrf_source_benign (2.86s)
+      --- PASS: TestSARIFSchema/ssrf_source_vuln (2.82s)
+      --- PASS: TestSARIFSchema/transport_auth_benign (2.71s)
+      --- PASS: TestSARIFSchema/transport_auth_vuln (2.66s)
   PASS
   ok  	github.com/Timatoot/telltale/internal/report	36.572s
   +zsh:16> bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E
   === RUN   TestStaticE2E
   === RUN   TestStaticE2E/v3
-  === RUN   TestStaticE2E/v3/v3_cmd_vuln
-  === RUN   TestStaticE2E/v3/v3_cmd_benign
-  === RUN   TestStaticE2E/v3/v3_fs_mut_vuln
-  === RUN   TestStaticE2E/v3/v3_fs_mut_benign
-  === RUN   TestStaticE2E/v3/v3_ssrf_vuln
-  === RUN   TestStaticE2E/v3/v3_ssrf_benign
-  === RUN   TestStaticE2E/v3/v3_sql_vuln
-  === RUN   TestStaticE2E/v3/v3_sql_benign
-  === RUN   TestStaticE2E/v3/v3_resources_vuln
-  === RUN   TestStaticE2E/v3/v3_resources_benign
-  === RUN   TestStaticE2E/v3/v3_transport_vuln
-  === RUN   TestStaticE2E/v3/v3_transport_benign
+  === RUN   TestStaticE2E/v3/cmd_source_vuln
+  === RUN   TestStaticE2E/v3/cmd_source_benign
+  === RUN   TestStaticE2E/v3/fs_mutation_source_vuln
+  === RUN   TestStaticE2E/v3/fs_mutation_source_benign
+  === RUN   TestStaticE2E/v3/ssrf_source_vuln
+  === RUN   TestStaticE2E/v3/ssrf_source_benign
+  === RUN   TestStaticE2E/v3/sql_source_vuln
+  === RUN   TestStaticE2E/v3/sql_source_benign
+  === RUN   TestStaticE2E/v3/resources_source_vuln
+  === RUN   TestStaticE2E/v3/resources_source_benign
+  === RUN   TestStaticE2E/v3/transport_auth_vuln
+  === RUN   TestStaticE2E/v3/transport_auth_benign
   === RUN   TestStaticE2E/v3/callchain_alias
   === RUN   TestStaticE2E/v3/callchain_alias/false
   === RUN   TestStaticE2E/v3/callchain_alias/true
@@ -663,18 +663,18 @@ flowchart TD
   === RUN   TestStaticE2E/JS_destructured_default_param_FS_detection
   --- PASS: TestStaticE2E (224.26s)
       --- PASS: TestStaticE2E/v3 (92.26s)
-          --- PASS: TestStaticE2E/v3/v3_cmd_vuln (5.13s)
-          --- PASS: TestStaticE2E/v3/v3_cmd_benign (5.03s)
-          --- PASS: TestStaticE2E/v3/v3_fs_mut_vuln (5.23s)
-          --- PASS: TestStaticE2E/v3/v3_fs_mut_benign (4.52s)
-          --- PASS: TestStaticE2E/v3/v3_ssrf_vuln (5.09s)
-          --- PASS: TestStaticE2E/v3/v3_ssrf_benign (4.76s)
-          --- PASS: TestStaticE2E/v3/v3_sql_vuln (5.03s)
-          --- PASS: TestStaticE2E/v3/v3_sql_benign (4.96s)
-          --- PASS: TestStaticE2E/v3/v3_resources_vuln (5.18s)
-          --- PASS: TestStaticE2E/v3/v3_resources_benign (5.00s)
-          --- PASS: TestStaticE2E/v3/v3_transport_vuln (4.80s)
-          --- PASS: TestStaticE2E/v3/v3_transport_benign (4.91s)
+          --- PASS: TestStaticE2E/v3/cmd_source_vuln (5.13s)
+          --- PASS: TestStaticE2E/v3/cmd_source_benign (5.03s)
+          --- PASS: TestStaticE2E/v3/fs_mutation_source_vuln (5.23s)
+          --- PASS: TestStaticE2E/v3/fs_mutation_source_benign (4.52s)
+          --- PASS: TestStaticE2E/v3/ssrf_source_vuln (5.09s)
+          --- PASS: TestStaticE2E/v3/ssrf_source_benign (4.76s)
+          --- PASS: TestStaticE2E/v3/sql_source_vuln (5.03s)
+          --- PASS: TestStaticE2E/v3/sql_source_benign (4.96s)
+          --- PASS: TestStaticE2E/v3/resources_source_vuln (5.18s)
+          --- PASS: TestStaticE2E/v3/resources_source_benign (5.00s)
+          --- PASS: TestStaticE2E/v3/transport_auth_vuln (4.80s)
+          --- PASS: TestStaticE2E/v3/transport_auth_benign (4.91s)
           --- PASS: TestStaticE2E/v3/callchain_alias (11.16s)
               --- PASS: TestStaticE2E/v3/callchain_alias/false (5.27s)
               --- PASS: TestStaticE2E/v3/callchain_alias/true (5.89s)

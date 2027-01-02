@@ -24,7 +24,7 @@ func testStaticSemanticsE2E(t *testing.T, audit func(*testing.T, string, int, ..
 	t.Run("guarded URL forwarding", func(t *testing.T) {
 		repo := t.TempDir()
 		writeStaticFile(t, repo, "helper.py", []byte("import requests\ndef send_request(value):\n    return requests.get(value)\n"))
-		base := string(readStaticFile(t, staticFixtures, "v3_ssrf_benign/server.py"))
+		base := string(readStaticFile(t, staticFixtures, "ssrf_source_benign/server.py"))
 		base = strings.Replace(base, "import requests", "from helper import send_request", 1)
 		base = strings.Replace(base, "requests.get(value)", "send_request(value)", 1)
 		base, _, _ = strings.Cut(base, "\n@app.tool()\ndef fetch_path")
@@ -209,7 +209,7 @@ func checkSARIFResultParity(t *testing.T, data []byte, findings []model.Finding)
 
 func testTransportHostAuthPolicy(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte)) {
 	const exposed = "TRANSPORT-UNAUTH-EXPOSED"
-	ts := string(readStaticFile(t, staticFixtures, "v3_transport_benign/src/index.ts"))
+	ts := string(readStaticFile(t, staticFixtures, "transport_auth_benign/src/index.ts"))
 	logOnly := strings.Replace(ts, "return res.sendStatus(401);", "console.log('missing authorization');", 1)
 	mount := strings.Replace(ts, "app.use((req", "app.use('/api', (req", 1)
 	mount = strings.Replace(mount, `app.post("/mcp"`, `app.post("/api/mcp"`, 1)

@@ -12,7 +12,7 @@ import (
 )
 
 func TestRoutersFixture(t *testing.T) {
-	const root = "../../../testdata/fixtures/ts_routers_v8"
+	const root = "../../../testdata/fixtures/ts_routers_handlers"
 	snap, err := ingest.CreateSnapshot(t.Context(), root, t.TempDir())
 	if err != nil {
 		t.Fatalf("create snapshot: %v", err)

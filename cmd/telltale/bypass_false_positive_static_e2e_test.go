@@ -15,15 +15,15 @@ import (
 
 func testBypassAndFalsePositiveStaticE2E(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte)) {
 	t.Run("bypasses_cmd", func(t *testing.T) {
-		report, first := audit(t, copyStaticFixture(t, "wave4_bypasses_cmd"), 1, "--strict")
-		_, second := audit(t, copyStaticFixture(t, "wave4_bypasses_cmd"), 1, "--strict")
+		report, first := audit(t, copyStaticFixture(t, "bypasses_cmd"), 1, "--strict")
+		_, second := audit(t, copyStaticFixture(t, "bypasses_cmd"), 1, "--strict")
 		if !bytes.Equal(first, second) {
-			t.Fatal("wave4_bypasses_cmd canonical JSON changed across checkout paths")
+			t.Fatal("bypasses_cmd canonical JSON changed across checkout paths")
 		}
 		wantLangs := []string{model.LangPython, model.LangTypeScript}
 		if !report.Summary.CoverageComplete || report.Coverage.FilesScanned != 11 || report.Coverage.ToolsDiscovered != 11 ||
 			!slices.Equal(report.Target.Languages, wantLangs) {
-			t.Fatalf("unexpected wave4_bypasses_cmd coverage: langs=%v coverage=%+v", report.Target.Languages, report.Coverage)
+			t.Fatalf("unexpected bypasses_cmd coverage: langs=%v coverage=%+v", report.Target.Languages, report.Coverage)
 		}
 		want := map[string]struct {
 			rule    string
@@ -63,13 +63,13 @@ func testBypassAndFalsePositiveStaticE2E(t *testing.T, audit func(*testing.T, st
 	})
 
 	t.Run("bypasses_eval_fs", func(t *testing.T) {
-		report, first := audit(t, copyStaticFixture(t, "wave4_bypasses_eval_fs"), 1, "--strict")
-		_, second := audit(t, copyStaticFixture(t, "wave4_bypasses_eval_fs"), 1, "--strict")
+		report, first := audit(t, copyStaticFixture(t, "bypasses_eval_fs"), 1, "--strict")
+		_, second := audit(t, copyStaticFixture(t, "bypasses_eval_fs"), 1, "--strict")
 		if !bytes.Equal(first, second) {
-			t.Fatal("wave4_bypasses_eval_fs canonical JSON changed across checkout paths")
+			t.Fatal("bypasses_eval_fs canonical JSON changed across checkout paths")
 		}
 		if !report.Summary.CoverageComplete || report.Coverage.FilesScanned != 19 || report.Coverage.ToolsDiscovered != 19 {
-			t.Fatalf("unexpected wave4_bypasses_eval_fs coverage: %+v", report.Coverage)
+			t.Fatalf("unexpected bypasses_eval_fs coverage: %+v", report.Coverage)
 		}
 		want := map[string]struct {
 			rule    string
@@ -117,13 +117,13 @@ func testBypassAndFalsePositiveStaticE2E(t *testing.T, audit func(*testing.T, st
 	})
 
 	t.Run("bypasses_sql_ssrf", func(t *testing.T) {
-		report, first := audit(t, copyStaticFixture(t, "wave4_bypasses_sql_ssrf"), 1, "--strict")
-		_, second := audit(t, copyStaticFixture(t, "wave4_bypasses_sql_ssrf"), 1, "--strict")
+		report, first := audit(t, copyStaticFixture(t, "bypasses_sql_ssrf"), 1, "--strict")
+		_, second := audit(t, copyStaticFixture(t, "bypasses_sql_ssrf"), 1, "--strict")
 		if !bytes.Equal(first, second) {
-			t.Fatal("wave4_bypasses_sql_ssrf canonical JSON changed across checkout paths")
+			t.Fatal("bypasses_sql_ssrf canonical JSON changed across checkout paths")
 		}
 		if !report.Summary.CoverageComplete || report.Coverage.FilesScanned != 8 || report.Coverage.ToolsDiscovered != 7 {
-			t.Fatalf("unexpected wave4_bypasses_sql_ssrf coverage: %+v", report.Coverage)
+			t.Fatalf("unexpected bypasses_sql_ssrf coverage: %+v", report.Coverage)
 		}
 		type findingKey struct {
 			surface string
@@ -140,7 +140,7 @@ func testBypassAndFalsePositiveStaticE2E(t *testing.T, audit func(*testing.T, st
 			{"ts:ts_ssrf_undici_got.ts:fetch_url", "SSRF-UNRESTRICTED-URL", "ts_ssrf_undici_got.ts"}:                          1,
 		}
 		if len(report.Findings) != 8 {
-			t.Fatalf("wave4_bypasses_sql_ssrf findings count = %d, want 8: %+v", len(report.Findings), report.Findings)
+			t.Fatalf("bypasses_sql_ssrf findings count = %d, want 8: %+v", len(report.Findings), report.Findings)
 		}
 		got := make(map[findingKey]int, len(want))
 		for _, f := range report.Findings {
@@ -155,13 +155,13 @@ func testBypassAndFalsePositiveStaticE2E(t *testing.T, audit func(*testing.T, st
 	})
 
 	t.Run("bypasses_extractor", func(t *testing.T) {
-		report, first := audit(t, copyStaticFixture(t, "wave4_bypasses_extractor"), 1, "--strict")
-		_, second := audit(t, copyStaticFixture(t, "wave4_bypasses_extractor"), 1, "--strict")
+		report, first := audit(t, copyStaticFixture(t, "bypasses_extractor"), 1, "--strict")
+		_, second := audit(t, copyStaticFixture(t, "bypasses_extractor"), 1, "--strict")
 		if !bytes.Equal(first, second) {
-			t.Fatal("wave4_bypasses_extractor canonical JSON changed across checkout paths")
+			t.Fatal("bypasses_extractor canonical JSON changed across checkout paths")
 		}
 		if !report.Summary.CoverageComplete || report.Coverage.FilesScanned != 15 || report.Coverage.ToolsDiscovered != 13 {
-			t.Fatalf("unexpected wave4_bypasses_extractor coverage: %+v", report.Coverage)
+			t.Fatalf("unexpected bypasses_extractor coverage: %+v", report.Coverage)
 		}
 		wantTools := []string{
 			"py:py_class_method_register.py:health_check",
@@ -195,7 +195,7 @@ func testBypassAndFalsePositiveStaticE2E(t *testing.T, audit func(*testing.T, st
 			"ts:tools/fetch.ts:fetch_url":              {"SSRF-UNRESTRICTED-URL", "tools/fetch.ts"},
 		}
 		if len(report.Findings) != len(wantFindings) {
-			t.Fatalf("wave4_bypasses_extractor findings count = %d, want %d: %+v", len(report.Findings), len(wantFindings), report.Findings)
+			t.Fatalf("bypasses_extractor findings count = %d, want %d: %+v", len(report.Findings), len(wantFindings), report.Findings)
 		}
 		gotFindings := make(map[string]struct {
 			rule    string
@@ -219,40 +219,40 @@ func testBypassAndFalsePositiveStaticE2E(t *testing.T, audit func(*testing.T, st
 	})
 
 	t.Run("fp_benign", func(t *testing.T) {
-		report, first := audit(t, copyStaticFixture(t, "wave4_fp_benign"), 0, "--strict")
-		_, second := audit(t, copyStaticFixture(t, "wave4_fp_benign"), 0, "--strict")
+		report, first := audit(t, copyStaticFixture(t, "false_positive_benign"), 0, "--strict")
+		_, second := audit(t, copyStaticFixture(t, "false_positive_benign"), 0, "--strict")
 		if !bytes.Equal(first, second) {
-			t.Fatal("wave4_fp_benign canonical JSON changed across checkout paths")
+			t.Fatal("false_positive_benign canonical JSON changed across checkout paths")
 		}
 		if !report.Summary.CoverageComplete || report.Coverage.FilesScanned != 35 || report.Coverage.ToolsDiscovered != 41 ||
 			len(report.Findings) != 0 || len(report.ChainCandidates) != 0 ||
 			!report.Summary.PolicyPassed || report.Summary.AnalysisExitCode != 0 {
-			t.Fatalf("unexpected wave4_fp_benign report: coverage=%+v summary=%+v findings=%+v candidates=%+v",
+			t.Fatalf("unexpected false_positive_benign report: coverage=%+v summary=%+v findings=%+v candidates=%+v",
 				report.Coverage, report.Summary, report.Findings, report.ChainCandidates)
 		}
 	})
 
 	t.Run("fp_transport_benign", func(t *testing.T) {
-		report, first := audit(t, copyStaticFixture(t, "wave4_fp_transport_benign"), 0, "--strict")
-		_, second := audit(t, copyStaticFixture(t, "wave4_fp_transport_benign"), 0, "--strict")
+		report, first := audit(t, copyStaticFixture(t, "false_positive_transport_benign"), 0, "--strict")
+		_, second := audit(t, copyStaticFixture(t, "false_positive_transport_benign"), 0, "--strict")
 		if !bytes.Equal(first, second) {
-			t.Fatal("wave4_fp_transport_benign canonical JSON changed across checkout paths")
+			t.Fatal("false_positive_transport_benign canonical JSON changed across checkout paths")
 		}
 		if !report.Summary.CoverageComplete || report.Coverage.FilesScanned != 5 || report.Coverage.ToolsDiscovered != 4 ||
 			report.Coverage.TransportsDiscovered != 4 || len(report.Findings) != 0 {
-			t.Fatalf("unexpected wave4_fp_transport_benign report: coverage=%+v findings=%+v", report.Coverage, report.Findings)
+			t.Fatalf("unexpected false_positive_transport_benign report: coverage=%+v findings=%+v", report.Coverage, report.Findings)
 		}
 	})
 
 	t.Run("fp_transport_scoped", func(t *testing.T) {
-		report, first := audit(t, copyStaticFixture(t, "wave4_fp_transport_scoped"), 1, "--strict")
-		_, second := audit(t, copyStaticFixture(t, "wave4_fp_transport_scoped"), 1, "--strict")
+		report, first := audit(t, copyStaticFixture(t, "false_positive_transport_scoped"), 1, "--strict")
+		_, second := audit(t, copyStaticFixture(t, "false_positive_transport_scoped"), 1, "--strict")
 		if !bytes.Equal(first, second) {
-			t.Fatal("wave4_fp_transport_scoped canonical JSON changed across checkout paths")
+			t.Fatal("false_positive_transport_scoped canonical JSON changed across checkout paths")
 		}
 		if !report.Summary.CoverageComplete || report.Coverage.FilesScanned != 13 || report.Coverage.ToolsDiscovered != 13 ||
 			report.Coverage.TransportsDiscovered != 13 {
-			t.Fatalf("unexpected wave4_fp_transport_scoped coverage: %+v", report.Coverage)
+			t.Fatalf("unexpected false_positive_transport_scoped coverage: %+v", report.Coverage)
 		}
 		// Each file isolates a specific suppressed FP target rule while still emitting
 		// unrelated findings for unconfigured controls (e.g. missing auth on an OAuth redirect fixture).
@@ -299,13 +299,13 @@ func testBypassAndFalsePositiveStaticE2E(t *testing.T, audit func(*testing.T, st
 
 	t.Run("fn_twins", func(t *testing.T) {
 		dir := t.TempDir()
-		sarifPath := filepath.Join(dir, "wave4_fn_vuln.sarif")
-		vuln, first := audit(t, copyStaticFixture(t, "wave4_fn_vuln"), 1, "--sarif", sarifPath)
-		_, second := audit(t, copyStaticFixture(t, "wave4_fn_vuln"), 1)
+		sarifPath := filepath.Join(dir, "false_negative_vuln.sarif")
+		vuln, first := audit(t, copyStaticFixture(t, "false_negative_vuln"), 1, "--sarif", sarifPath)
+		_, second := audit(t, copyStaticFixture(t, "false_negative_vuln"), 1)
 		if !bytes.Equal(first, second) {
-			t.Fatal("wave4_fn_vuln canonical JSON changed across checkout paths")
+			t.Fatal("false_negative_vuln canonical JSON changed across checkout paths")
 		}
-		// wave4_fn_vuln retains two known unresolved_taint_parameter entries (ts_applescript_jxa.ts,
+		// false_negative_vuln retains two known unresolved_taint_parameter entries (ts_applescript_jxa.ts,
 		// ts_execasync_alias.ts), so CoverageComplete is false; pin the exact coverage gaps so any
 		// new parse error, skipped file, or unresolved registration/description fails the test.
 		wantParseErrors := []model.ParseError{
@@ -319,7 +319,7 @@ func testBypassAndFalsePositiveStaticE2E(t *testing.T, audit func(*testing.T, st
 			len(vuln.Coverage.UnresolvedRegistrations) != 0 ||
 			len(vuln.Coverage.UnresolvedDescriptions) != 0 ||
 			!slices.Equal(vuln.Coverage.ParseErrors, wantParseErrors) {
-			t.Fatalf("unexpected wave4_fn_vuln coverage: complete=%v coverage=%+v", vuln.Summary.CoverageComplete, vuln.Coverage)
+			t.Fatalf("unexpected false_negative_vuln coverage: complete=%v coverage=%+v", vuln.Summary.CoverageComplete, vuln.Coverage)
 		}
 		wantPairs := map[string]int{
 			"py:py_browser_cdp_eval.py:execute_js|CMD-CODE-EVAL":                         1,
@@ -361,17 +361,17 @@ func testBypassAndFalsePositiveStaticE2E(t *testing.T, audit func(*testing.T, st
 			"ts:ts_vscode_workspace_fs.ts:write_workspace_file|FS-PATH-TRAVERSAL-WRITE":  1,
 		}
 		if len(vuln.Findings) != 46 {
-			t.Fatalf("wave4_fn_vuln findings count = %d, want 46", len(vuln.Findings))
+			t.Fatalf("false_negative_vuln findings count = %d, want 46", len(vuln.Findings))
 		}
 		if len(vuln.ChainCandidates) != 0 {
-			t.Fatalf("wave4_fn_vuln chain candidates = %d, want 0", len(vuln.ChainCandidates))
+			t.Fatalf("false_negative_vuln chain candidates = %d, want 0", len(vuln.ChainCandidates))
 		}
 		gotPairs := make(map[string]int, len(wantPairs))
 		for _, f := range vuln.Findings {
 			gotPairs[f.SurfaceID+"|"+f.ID]++
 		}
 		if !maps.Equal(gotPairs, wantPairs) {
-			t.Fatalf("wave4_fn_vuln finding pair counts = %v, want %v", gotPairs, wantPairs)
+			t.Fatalf("false_negative_vuln finding pair counts = %v, want %v", gotPairs, wantPairs)
 		}
 		// Ensure SARIF output includes every emitted finding including Wave 4 ENV-* and SECRET-RETURN-LEAK rules.
 		var sarif struct {
@@ -389,7 +389,7 @@ func testBypassAndFalsePositiveStaticE2E(t *testing.T, audit func(*testing.T, st
 				} `json:"results"`
 			} `json:"runs"`
 		}
-		if err := json.Unmarshal(readStaticFile(t, dir, "wave4_fn_vuln.sarif"), &sarif); err != nil {
+		if err := json.Unmarshal(readStaticFile(t, dir, "false_negative_vuln.sarif"), &sarif); err != nil {
 			t.Fatal(err)
 		}
 		if sarif.Version != "2.1.0" || len(sarif.Runs) != 1 {
@@ -434,20 +434,20 @@ func testBypassAndFalsePositiveStaticE2E(t *testing.T, audit func(*testing.T, st
 			t.Fatalf("SARIF driver rules = %v, want %v", gotDriverRules, wantDriverRules)
 		}
 
-		benign, bFirst := audit(t, copyStaticFixture(t, "wave4_fn_benign"), 0, "--strict")
-		_, bSecond := audit(t, copyStaticFixture(t, "wave4_fn_benign"), 0, "--strict")
+		benign, bFirst := audit(t, copyStaticFixture(t, "false_negative_benign"), 0, "--strict")
+		_, bSecond := audit(t, copyStaticFixture(t, "false_negative_benign"), 0, "--strict")
 		if !bytes.Equal(bFirst, bSecond) {
-			t.Fatal("wave4_fn_benign canonical JSON changed across checkout paths")
+			t.Fatal("false_negative_benign canonical JSON changed across checkout paths")
 		}
 		if !benign.Summary.CoverageComplete || benign.Coverage.FilesScanned != 16 ||
 			benign.Coverage.ToolsDiscovered != 43 || len(benign.Findings) != 0 ||
 			!benign.Summary.PolicyPassed || benign.Summary.AnalysisExitCode != 0 {
-			t.Fatalf("unexpected wave4_fn_benign report: summary=%+v coverage=%+v findings=%+v candidates=%+v",
+			t.Fatalf("unexpected false_negative_benign report: summary=%+v coverage=%+v findings=%+v candidates=%+v",
 				benign.Summary, benign.Coverage, benign.Findings, benign.ChainCandidates)
 		}
 		for _, candidate := range benign.ChainCandidates {
 			if candidate.Kind != "lethal_trifecta" {
-				t.Fatalf("unexpected wave4_fn_benign chain candidate: %+v", candidate)
+				t.Fatalf("unexpected false_negative_benign chain candidate: %+v", candidate)
 			}
 		}
 	})

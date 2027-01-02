@@ -423,14 +423,14 @@ func TestSDKV2TransportFixtures(t *testing.T) {
 		var data []byte
 		var err error
 		switch rel {
-		case "rev10_transport_fetch/vuln/server.ts":
-			data, err = os.ReadFile("../../../testdata/fixtures/rev10_transport_fetch/vuln/server.ts")
-		case "rev10_transport_fetch/benign/server.ts":
-			data, err = os.ReadFile("../../../testdata/fixtures/rev10_transport_fetch/benign/server.ts")
-		case "rev10_transport_loopback_origin/server.ts":
-			data, err = os.ReadFile("../../../testdata/fixtures/rev10_transport_loopback_origin/server.ts")
-		case "rev10_transport_library/handler.ts":
-			data, err = os.ReadFile("../../../testdata/fixtures/rev10_transport_library/handler.ts")
+		case "transport_sdk_v2_fetch_auth/vuln/server.ts":
+			data, err = os.ReadFile("../../../testdata/fixtures/transport_sdk_v2_fetch_auth/vuln/server.ts")
+		case "transport_sdk_v2_fetch_auth/benign/server.ts":
+			data, err = os.ReadFile("../../../testdata/fixtures/transport_sdk_v2_fetch_auth/benign/server.ts")
+		case "transport_loopback_origin/server.ts":
+			data, err = os.ReadFile("../../../testdata/fixtures/transport_loopback_origin/server.ts")
+		case "transport_library_handler/handler.ts":
+			data, err = os.ReadFile("../../../testdata/fixtures/transport_library_handler/handler.ts")
 		default:
 			t.Fatalf("unknown fixture %q", rel)
 		}
@@ -441,7 +441,7 @@ func TestSDKV2TransportFixtures(t *testing.T) {
 	}
 
 	t.Run("unauthenticated SDK v2 Fetch", func(t *testing.T) {
-		r := scan(t, map[string]string{"server.ts": read(t, "rev10_transport_fetch/vuln/server.ts")})
+		r := scan(t, map[string]string{"server.ts": read(t, "transport_sdk_v2_fetch_auth/vuln/server.ts")})
 		clean(t, r)
 		if len(r.Transports) != 1 || r.Transports[0].AuthDetected {
 			t.Fatalf("unexpected transport: %+v", r.Transports)
@@ -453,7 +453,7 @@ func TestSDKV2TransportFixtures(t *testing.T) {
 	})
 
 	t.Run("authenticated SDK v2 Fetch", func(t *testing.T) {
-		r := scan(t, map[string]string{"server.ts": read(t, "rev10_transport_fetch/benign/server.ts")})
+		r := scan(t, map[string]string{"server.ts": read(t, "transport_sdk_v2_fetch_auth/benign/server.ts")})
 		clean(t, r)
 		if len(r.Transports) != 1 || !r.Transports[0].AuthDetected {
 			t.Fatalf("unexpected transport: %+v", r.Transports)
@@ -464,7 +464,7 @@ func TestSDKV2TransportFixtures(t *testing.T) {
 	})
 
 	t.Run("loopback localhost origin helper downgrade", func(t *testing.T) {
-		r := scan(t, map[string]string{"server.ts": read(t, "rev10_transport_loopback_origin/server.ts")})
+		r := scan(t, map[string]string{"server.ts": read(t, "transport_loopback_origin/server.ts")})
 		clean(t, r)
 		if len(r.Transports) != 1 {
 			t.Fatalf("unexpected transports: %+v", r.Transports)
@@ -480,7 +480,7 @@ func TestSDKV2TransportFixtures(t *testing.T) {
 	})
 
 	t.Run("unmounted createMcpHandler library helper", func(t *testing.T) {
-		r := scan(t, map[string]string{"handler.ts": read(t, "rev10_transport_library/handler.ts")})
+		r := scan(t, map[string]string{"handler.ts": read(t, "transport_library_handler/handler.ts")})
 		clean(t, r)
 		if len(r.Transports) != 1 || !r.Transports[0].UnmountedHelper {
 			t.Fatalf("unexpected transports: %+v", r.Transports)

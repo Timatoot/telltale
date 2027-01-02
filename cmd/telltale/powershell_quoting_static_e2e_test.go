@@ -13,15 +13,15 @@ import (
 func testPowerShellQuotingStaticE2E(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte)) {
 	t.Helper()
 	t.Run("PowerShell Unicode quoting", func(t *testing.T) {
-		vuln, first := audit(t, copyStaticFixture(t, "rev22_powershell_vuln"), 1, "--strict")
-		_, second := audit(t, copyStaticFixture(t, "rev22_powershell_vuln"), 1, "--strict")
+		vuln, first := audit(t, copyStaticFixture(t, "powershell_vuln"), 1, "--strict")
+		_, second := audit(t, copyStaticFixture(t, "powershell_vuln"), 1, "--strict")
 		if !bytes.Equal(first, second) {
-			t.Fatal("rev22_powershell_vuln canonical JSON changed across checkout paths")
+			t.Fatal("powershell_vuln canonical JSON changed across checkout paths")
 		}
 		wantLangs := []string{model.LangJavaScript, model.LangTypeScript}
 		if !vuln.Summary.CoverageComplete || vuln.Coverage.FilesScanned != 2 || vuln.Coverage.ToolsDiscovered != 5 ||
 			!slices.Equal(vuln.Target.Languages, wantLangs) {
-			t.Fatalf("unexpected rev22_powershell_vuln coverage: langs=%v coverage=%+v", vuln.Target.Languages, vuln.Coverage)
+			t.Fatalf("unexpected powershell_vuln coverage: langs=%v coverage=%+v", vuln.Target.Languages, vuln.Coverage)
 		}
 		want := map[string]string{
 			"ts:src/index.ts:ts_powershell_command": "CMD-INJECTION",
@@ -49,13 +49,13 @@ func testPowerShellQuotingStaticE2E(t *testing.T, audit func(*testing.T, string,
 			}
 		}
 
-		benign, bFirst := audit(t, copyStaticFixture(t, "rev22_powershell_benign"), 0, "--strict")
-		_, bSecond := audit(t, copyStaticFixture(t, "rev22_powershell_benign"), 0, "--strict")
+		benign, bFirst := audit(t, copyStaticFixture(t, "powershell_benign"), 0, "--strict")
+		_, bSecond := audit(t, copyStaticFixture(t, "powershell_benign"), 0, "--strict")
 		if !bytes.Equal(bFirst, bSecond) {
-			t.Fatal("rev22_powershell_benign canonical JSON changed across checkout paths")
+			t.Fatal("powershell_benign canonical JSON changed across checkout paths")
 		}
 		if !benign.Summary.CoverageComplete || len(benign.Findings) != 0 || benign.Coverage.ToolsDiscovered != 5 {
-			t.Fatalf("unexpected rev22_powershell_benign report: findings=%+v coverage=%+v", benign.Findings, benign.Coverage)
+			t.Fatalf("unexpected powershell_benign report: findings=%+v coverage=%+v", benign.Findings, benign.Coverage)
 		}
 	})
 }

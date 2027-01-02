@@ -1,4 +1,4 @@
-# Test harness only. BASE is the freshly built local Slice 17 fixture.
+# Test harness only. BASE is the freshly built local fixture.
 ARG BASE
 FROM ${BASE}
 USER root

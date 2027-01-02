@@ -32,7 +32,7 @@ func scanP1Fixture(t *testing.T, name string) Result {
 }
 
 func TestSkillFixtures(t *testing.T) {
-	vuln := scanP1Fixture(t, "p1_skills/vuln")
+	vuln := scanP1Fixture(t, "skills/vuln")
 	if !slices.Equal(vuln.Snapshot.SkillFiles, []string{"skills/trap/SKILL.md"}) {
 		t.Fatalf("vulnerable SkillFiles = %v", vuln.Snapshot.SkillFiles)
 	}
@@ -62,7 +62,7 @@ func TestSkillFixtures(t *testing.T) {
 		}
 	}
 
-	benign := scanP1Fixture(t, "p1_skills/benign")
+	benign := scanP1Fixture(t, "skills/benign")
 	if !slices.Equal(benign.Snapshot.SkillFiles, []string{"skills/clean/SKILL.md"}) {
 		t.Fatalf("benign SkillFiles = %v", benign.Snapshot.SkillFiles)
 	}
@@ -72,7 +72,7 @@ func TestSkillFixtures(t *testing.T) {
 }
 
 func TestAppFixtures(t *testing.T) {
-	vuln := scanP1Fixture(t, "p1_apps/vuln")
+	vuln := scanP1Fixture(t, "mcp_apps/vuln")
 	if !slices.Contains(vuln.Snapshot.HTMLFiles, "ui/main.html") {
 		t.Fatalf("referenced UI HTML missing from snapshot HTMLFiles: %v", vuln.Snapshot.HTMLFiles)
 	}
@@ -122,7 +122,7 @@ func TestAppFixtures(t *testing.T) {
 		t.Fatalf("missing destructive tool visibility attribution: %+v", vuln.Report.Findings)
 	}
 
-	benign := scanP1Fixture(t, "p1_apps/benign")
+	benign := scanP1Fixture(t, "mcp_apps/benign")
 	if !slices.Contains(benign.Snapshot.HTMLFiles, "ui/main.html") {
 		t.Fatalf("benign UI HTML missing from snapshot HTMLFiles: %v", benign.Snapshot.HTMLFiles)
 	}
@@ -135,7 +135,7 @@ func TestAppFixtures(t *testing.T) {
 }
 
 func TestAppCrossFileFixtures(t *testing.T) {
-	vuln := scanP1Fixture(t, "p1_apps_cross_file/vuln")
+	vuln := scanP1Fixture(t, "mcp_apps_cross_file/vuln")
 	wantHTML := []string{"app/ui_assets/viewport.html", "src/ui/viewport.html"}
 	if !slices.Equal(vuln.Snapshot.HTMLFiles, wantHTML) {
 		t.Fatalf("cross-file UI HTML = %v, want %v", vuln.Snapshot.HTMLFiles, wantHTML)
@@ -183,7 +183,7 @@ func TestAppCrossFileFixtures(t *testing.T) {
 		}
 	}
 
-	benign := scanP1Fixture(t, "p1_apps_cross_file/benign")
+	benign := scanP1Fixture(t, "mcp_apps_cross_file/benign")
 	if !slices.Equal(benign.Snapshot.HTMLFiles, wantHTML) {
 		t.Fatalf("benign cross-file UI HTML = %v, want %v", benign.Snapshot.HTMLFiles, wantHTML)
 	}

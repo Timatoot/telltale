@@ -13,7 +13,7 @@ import (
 )
 
 func TestCrossFileUIAssetAssociationFixtures(t *testing.T) {
-	snap, err := ingest.CreateSnapshot(t.Context(), filepath.Join("..", "..", "testdata", "fixtures", "p1_apps_cross_file", "vuln"), t.TempDir())
+	snap, err := ingest.CreateSnapshot(t.Context(), filepath.Join("..", "..", "testdata", "fixtures", "mcp_apps_cross_file", "vuln"), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
