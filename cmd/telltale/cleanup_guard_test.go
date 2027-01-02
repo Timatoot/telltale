@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -23,6 +24,22 @@ import (
 	"github.com/Timatoot/telltale/internal/sandbox"
 	"github.com/Timatoot/telltale/internal/verify"
 )
+
+// delayedCreateHold keeps the owner-side pipe open until the owner process is
+// killed, which delivers EOF to the synthetic delayed-create helper.
+var delayedCreateHold *os.File
+
+// testHelperExecutable is a once-compiled non-race test binary used for
+// synthetic CLI and cleanup-guard subprocesses.
+var testHelperExecutable string
+
+func requireTestHelper(t *testing.T) string {
+	t.Helper()
+	if testHelperExecutable == "" {
+		t.Fatal("test helper executable was not initialized")
+	}
+	return testHelperExecutable
+}
 
 func TestMain(m *testing.M) {
 	if len(os.Args) == 3 && os.Args[1] == "__test_post_verify_signal" {
@@ -45,7 +62,7 @@ func TestMain(m *testing.M) {
 		os.Exit(runAudit([]string{"audit", ".", "--verify", "--image", "fixture", "--json", os.Args[2]}, io.Discard, os.Stderr, fixtureAnalyzer{}, runtime))
 	}
 	if len(os.Args) == 3 && os.Args[1] == "__test_delayed_create" {
-		time.Sleep(50 * time.Millisecond)
+		_, _ = io.Copy(io.Discard, os.Stdin)
 		root, err := os.OpenRoot(os.TempDir())
 		if err != nil {
 			os.Exit(2)
@@ -109,15 +126,24 @@ func TestMain(m *testing.M) {
 				}
 				marker := filepath.Join(os.TempDir(), "container-"+guard.ID)
 				if os.Args[1] == "__test_guard_owner_create" {
+					stdinR, stdinW, err := os.Pipe()
+					if err != nil {
+						os.Exit(2)
+					}
 					exe, err := os.Executable()
 					if err != nil {
 						os.Exit(2)
 					}
 					cmd := exec.CommandContext(context.Background(), exe, "__test_delayed_create", filepath.Base(marker)) //nolint:gosec // Same executable and private synthetic marker.
+					cmd.Stdin = stdinR
 					cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 					if err := cmd.Start(); err != nil {
+						_ = stdinR.Close()
+						_ = stdinW.Close()
 						os.Exit(2)
 					}
+					_ = stdinR.Close()
+					delayedCreateHold = stdinW
 				} else if err := os.WriteFile(marker, []byte("started"), 0o600); err != nil {
 					os.Exit(2)
 				}
@@ -125,9 +151,39 @@ func TestMain(m *testing.M) {
 			if err := json.NewEncoder(os.Stdout).Encode(guard.runResources); err != nil {
 				os.Exit(1)
 			}
-			time.Sleep(time.Minute)
-			os.Exit(1)
+			for {
+				_ = syscall.Pause()
+			}
 		}
+	}
+	if os.Getenv("TELLTALE_TEST_BLOCKED_STDOUT") != "1" {
+		dir, err := os.MkdirTemp("", "telltale-test-helper-")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "prepare test helper: %v\n", err)
+			os.Exit(2)
+		}
+		helper := filepath.Join(dir, "telltale-test-helper")
+		goBin, err := exec.LookPath("go")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "locate go tool: %v\n", err)
+			_ = os.RemoveAll(dir)
+			os.Exit(2)
+		}
+		cmd := &exec.Cmd{
+			Path: goBin,
+			Args: []string{"go", "test", "-race=false", "-c", "-o", helper, "."},
+			Env:  append(os.Environ(), "CGO_ENABLED=1"),
+		}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			fmt.Fprintf(os.Stderr, "build test helper: %v\n%s", err, out)
+			_ = os.RemoveAll(dir)
+			os.Exit(2)
+		}
+		testHelperExecutable = helper
+		cleanupGuardExecutable = func() (string, error) { return helper, nil }
+		code := m.Run()
+		_ = os.RemoveAll(dir)
+		os.Exit(code)
 	}
 	os.Exit(m.Run())
 }
@@ -157,10 +213,7 @@ func testGuardOwnerDeath(t *testing.T, helper string) {
 			t.Error(err)
 		}
 	}()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := requireTestHelper(t)
 	cmd := exec.CommandContext(ctx, exe, helper) //nolint:gosec // Same test executable and constant helper argument.
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -178,18 +231,44 @@ func testGuardOwnerDeath(t *testing.T, helper string) {
 	if err != nil || info.Mode().Perm() != 0o700 || run.ID == other.ID || run.Dir == other.Dir {
 		t.Fatalf("unexpected allocation: %v, %v", info, err)
 	}
+	watcher, err := sandbox.NewFSWatcher(map[string]string{"/run": filepath.Dir(run.Dir)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := watcher.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	if err := cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	for {
-		_, err := os.Stat(run.Dir)
-		if errors.Is(err, os.ErrNotExist) {
+	runBase := filepath.Base(run.Dir)
+	removed := false
+	for !removed {
+		events, err := watcher.WaitSettle(ctx, 5*time.Millisecond, time.Second)
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("orphan dir: %v", err)
+			}
+			t.Fatalf("watch orphan cleanup: %v", err)
+		}
+		for _, event := range events {
+			if event.Kind == sandbox.FSEventDelete && event.Name == runBase {
+				removed = true
+			}
+		}
+		if removed {
 			break
 		}
-		if err != nil || ctx.Err() != nil {
-			t.Fatalf("orphan dir: %v, %v", err, ctx.Err())
+		if _, err := os.Stat(run.Dir); errors.Is(err, os.ErrNotExist) {
+			removed = true
+		} else if err != nil {
+			t.Fatalf("orphan dir: %v", err)
 		}
-		time.Sleep(10 * time.Millisecond)
+		if ctx.Err() != nil {
+			t.Fatalf("orphan dir: %v", ctx.Err())
+		}
 	}
 	if _, err := os.Stat(filepath.Join(os.TempDir(), "container-"+run.ID)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("synthetic container leaked: %v", err)
@@ -335,10 +414,7 @@ func TestSignalAfterVerifyOrchestrator(t *testing.T) {
 	t.Setenv("TMPDIR", scratch)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := requireTestHelper(t)
 	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM} {
 		t.Run(sig.String(), func(t *testing.T) {
 			dest := filepath.Join(outRoot, sig.String()+".json")
@@ -388,10 +464,7 @@ func testAuditSignals(t *testing.T, helper, ready string) {
 	t.Setenv("TMPDIR", t.TempDir())
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := requireTestHelper(t)
 	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM} {
 		t.Run(sig.String(), func(t *testing.T) {
 			cmd := exec.CommandContext(ctx, exe, helper) //nolint:gosec // Same test binary with a fixed helper mode.
@@ -456,10 +529,7 @@ func TestDoubleSignalAbortsSessionWait(t *testing.T) {
 	t.Setenv("TMPDIR", scratch)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := requireTestHelper(t)
 	cmd := exec.CommandContext(ctx, exe, "__test_session_signals") //nolint:gosec // Same test executable and constant helper argument.
 	cmd.Dir = t.TempDir()
 	out, err := cmd.StdoutPipe()

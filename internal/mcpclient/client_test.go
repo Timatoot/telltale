@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -565,6 +566,19 @@ func TestLifecycleStateMachineErrors(t *testing.T) {
 	}
 }
 
+type stderrDrainSignal struct {
+	io.ReadCloser
+	reads   atomic.Int32
+	drained chan struct{}
+}
+
+func (r *stderrDrainSignal) Read(p []byte) (int, error) {
+	if r.reads.Add(1) == 2 {
+		close(r.drained)
+	}
+	return r.ReadCloser.Read(p)
+}
+
 func TestCrashDrainsStderr(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -580,12 +594,14 @@ func TestCrashDrainsStderr(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	allowStderrClose := make(chan struct{})
+	drained := &stderrDrainSignal{ReadCloser: errR, drained: make(chan struct{})}
 	t.Cleanup(func() {
 		_ = inR.Close()
 		_ = outW.Close()
 		_ = errW.Close()
 	})
-	c := New(ctx, inW, outR, errR)
+	c := New(ctx, inW, outR, drained)
 	t.Cleanup(func() { _ = c.Close() })
 
 	peerDone := make(chan error, 1)
@@ -619,7 +635,7 @@ func TestCrashDrainsStderr(t *testing.T) {
 		}
 		// Close stdout before stderr to mirror a process exiting while stderr flushes.
 		_ = outW.Close()
-		time.Sleep(15 * time.Millisecond)
+		<-allowStderrClose
 		_ = errW.Close()
 		peerDone <- nil
 	}()
@@ -629,6 +645,12 @@ func TestCrashDrainsStderr(t *testing.T) {
 	}
 	_, err = c.CallTool(t.Context(), "probe", nil)
 	wantError(t, err, ErrServerCrash)
+	select {
+	case <-drained.drained:
+	case <-time.After(time.Second):
+		t.Fatal("stderr reader did not drain crash output")
+	}
+	close(allowStderrClose)
 	if err := <-peerDone; err != nil {
 		t.Fatal(err)
 	}

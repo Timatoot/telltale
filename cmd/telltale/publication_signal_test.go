@@ -138,7 +138,8 @@ func TestBlockedTerminalPipeCancellation(t *testing.T) {
 	dir := t.TempDir()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestBlockedTerminalPipeCancellation$") //nolint:gosec // Re-exec this test with its own process stdout.
+	helper := requireTestHelper(t)
+	cmd := &exec.Cmd{Path: helper, Args: []string{helper, "-test.run=^TestBlockedTerminalPipeCancellation$"}}
 	readyR, readyW, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -160,6 +161,8 @@ func TestBlockedTerminalPipeCancellation(t *testing.T) {
 		_ = stdoutW.Close()
 		t.Fatal(err)
 	}
+	stopContext := context.AfterFunc(ctx, func() { _ = cmd.Process.Kill() })
+	defer stopContext()
 	_ = readyW.Close()
 	_ = stdoutW.Close()
 	defer func() {

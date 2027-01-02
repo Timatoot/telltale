@@ -3,7 +3,9 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,41 +20,38 @@ const hostJSON = `{"version":{"Version":"5.8.0"},"host":{"security":{"rootless":
 const imageID = "abababababababababababababababababababababababababababababababab"
 const imageJSON = `[{"Id":"` + imageID + `","Config":{"Env":["PATH=/app","HOME=/original"],"Entrypoint":["python3"],"Cmd":["/app/server.py"]}}]`
 
-// Re-exec the test binary as a local fake CLI to cover the production
-// subprocess and JSON paths without initializing Podman storage.
+var fakePodmanBin string
+
+// Build a small non-race fake Podman once for the whole package test run.
 func TestMain(m *testing.M) {
-	if filepath.Base(os.Args[0]) != "podman" {
-		os.Exit(m.Run())
-	}
-	if os.Getenv("XDG_CONFIG_HOME") == os.Getenv("PATH") {
-		os.Exit(fakeSessionCLI(os.Getenv("XDG_CONFIG_HOME"), os.Args[1:]))
-	}
-	var output string
-	args := os.Args[1:]
-	switch {
-	case slices.Equal(args, []string{"info", "--format", "json"}):
-		output = hostJSON
-	case slices.Equal(args, []string{"image", "exists", "--", "fixture"}):
-	case slices.Equal(args, []string{"image", "inspect", "--", "fixture"}):
-		output = imageJSON
-	case slices.Equal(args, []string{"container", "inspect", "--", containerID}):
-		output = inspectJSON
-	default:
+	dir, err := os.MkdirTemp("", "telltale-fakepodman-")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "prepare fake podman: %v\n", err)
 		os.Exit(2)
 	}
-	if _, err := os.Stdout.WriteString(output); err != nil {
-		os.Exit(1)
+	source := filepath.Join(dir, "main.go")
+	if err := os.WriteFile(source, []byte(fakePodmanProgram()), 0o600); err != nil {
+		fmt.Fprintf(os.Stderr, "write fake podman: %v\n", err)
+		_ = os.RemoveAll(dir)
+		os.Exit(2)
 	}
-	os.Exit(0)
+	helper := filepath.Join(dir, "podman")
+	cmd := exec.Command("go", "build", "-trimpath", "-o", helper, source)
+	cmd.Env = append(os.Environ(), "GO111MODULE=off", "CGO_ENABLED=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "build fake podman: %v\n%s", err, out)
+		_ = os.RemoveAll(dir)
+		os.Exit(2)
+	}
+	fakePodmanBin = helper
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
 }
 
 func TestPodmanMetadataCommands(t *testing.T) {
 	bin := t.TempDir()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(exe, filepath.Join(bin, "podman")); err != nil {
+	if err := os.Symlink(fakePodmanBin, filepath.Join(bin, "podman")); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)

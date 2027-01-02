@@ -723,19 +723,29 @@ func TestPublishWaitsForDirectoryLock(t *testing.T) {
 		_ = dirFile.Close()
 		t.Fatalf("acquire directory lock: %v", err)
 	}
-
-	unlocked := make(chan struct{})
-	go func() {
-		defer close(unlocked)
-		time.Sleep(50 * time.Millisecond)
+	defer func() {
 		_ = syscall.Flock(int(dirFile.Fd()), syscall.LOCK_UN)
 		_ = dirFile.Close()
 	}()
 
 	jsonPath := filepath.Join(outDir, "report.json")
 	var stdout, stderr bytes.Buffer
-	code := runFixture([]string{"audit", repoDir, "--json", jsonPath}, &stdout, &stderr)
-	<-unlocked
+	published := make(chan int, 1)
+	go func() {
+		published <- runFixture([]string{"audit", repoDir, "--json", jsonPath}, &stdout, &stderr)
+	}()
+	select {
+	case code := <-published:
+		t.Fatalf("publication completed while directory lock held: exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	case <-time.After(20 * time.Millisecond):
+	}
+	if err := syscall.Flock(int(dirFile.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatalf("release directory lock: %v", err)
+	}
+	if err := dirFile.Close(); err != nil {
+		t.Fatalf("close directory lock: %v", err)
+	}
+	code := <-published
 	if code != exitPass {
 		t.Fatalf("exit code = %d, want %d (stderr: %s)", code, exitPass, stderr.String())
 	}

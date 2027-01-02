@@ -182,38 +182,33 @@ func TestBeginCallWindowClearsStaleSettleEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	closed := false
+	defer func() {
+		if !closed {
+			_ = stream.Close()
+		}
+	}()
 	stream.ArmTelemetry()
 
 	// Create a file before opening the next call window and skip WaitFSSettle.
 	writeFixture(t, filepath.Join(spec.workspace, "stale.txt"), "old")
-	deadline := time.Now().Add(time.Second)
-	hasStaleModify := func() bool {
-		return slices.ContainsFunc(stream.session.watcher.EventsSince(time.Time{}), func(event FSEvent) bool {
-			return event.Mount == "/workspace" && event.Name == "stale.txt" && event.Kind == FSEventModify
-		})
-	}
-	for !hasStaleModify() && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if !hasStaleModify() {
-		_ = stream.Close()
-		t.Fatal("watcher did not record pre-window stale.txt modify event")
-	}
+	waitFSEvent(t, stream.session.watcher, time.Time{}, func(event FSEvent) bool {
+		return event.Mount == "/workspace" && event.Name == "stale.txt" && event.Kind == FSEventModify
+	})
 
 	window := stream.BeginCallWindow("clean-window")
 	events, err := stream.WaitFSSettle(t.Context(), 20*time.Millisecond, 150*time.Millisecond)
 	if err != nil {
-		_ = stream.Close()
 		t.Fatal(err)
 	}
 	_ = stream.EndCallWindow(window)
 	if slices.ContainsFunc(events, func(event FSEvent) bool {
 		return event.Name == "stale.txt" && (event.Kind == FSEventCreate || event.Kind == FSEventModify)
 	}) {
-		_ = stream.Close()
 		t.Fatalf("WaitFSSettle leaked stale pre-window events: %+v", events)
 	}
 	if err := stream.Close(); err != nil {
 		t.Fatal(err)
 	}
+	closed = true
 }

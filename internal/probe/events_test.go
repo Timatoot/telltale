@@ -1531,6 +1531,9 @@ func TestEventsHarnessTimeoutAwaitsUnsubscribeAndPreservesSecrets(t *testing.T) 
 	certDER, certFile, keyFile := eventsWriteTestCertFiles(t, "127.0.0.1")
 	pool := eventsCertPool(t, certDER)
 	var unsubscribed atomic.Bool
+	var unsubscribeOnce sync.Once
+	unsubscribeStarted := make(chan struct{})
+	releaseUnsubscribe := make(chan struct{})
 	var capturedSecret string
 	var secretMu sync.Mutex
 	server := newEventsTestServer(t, func(w http.ResponseWriter, req eventsTestRequest) {
@@ -1570,7 +1573,8 @@ func TestEventsHarnessTimeoutAwaitsUnsubscribeAndPreservesSecrets(t *testing.T) 
 				"refreshBefore": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
 			})
 		case "events/unsubscribe":
-			time.Sleep(80 * time.Millisecond)
+			unsubscribeOnce.Do(func() { close(unsubscribeStarted) })
+			<-releaseUnsubscribe
 			unsubscribed.Store(true)
 			eventsWriteRPCResult(w, http.StatusOK, map[string]any{"resultType": "complete"})
 		}
@@ -1579,30 +1583,53 @@ func TestEventsHarnessTimeoutAwaitsUnsubscribeAndPreservesSecrets(t *testing.T) 
 	if !ok || transport.TLSClientConfig == nil {
 		t.Fatal("test server missing TLS config")
 	}
-	result, err := Run(context.Background(), Config{
-		TargetURL:          server.server.URL + "/mcp",
-		Endpoint:           server.server.URL + "/mcp",
-		Era:                "auto",
-		ActiveConformance:  true,
-		AllowPrivateTarget: true,
-		RequestTimeout:     2 * time.Second,
-		ProbeBudget:        600 * time.Millisecond,
-		TLSConfig:          transport.TLSClientConfig.Clone(),
-		WebhookListen:      "127.0.0.1:0",
-		WebhookCallbackURL: "https://127.0.0.1:0",
-		WebhookTLSCert:     certFile,
-		WebhookTLSKey:      keyFile,
-		Checks: []Check{{
-			Name:              "events-webhooks",
-			CheckID:           "EVT-01",
-			RequiresDiscovery: true,
-			Run:               CheckEventsAndWebhooks,
-		}},
-		Policy: model.Policy{FailOn: "high", Strict: true},
-	})
-	if err != nil {
-		t.Fatalf("Run: %v", err)
+	type runOutcome struct {
+		result *Result
+		err    error
 	}
+	runDone := make(chan runOutcome, 1)
+	go func() {
+		result, err := Run(context.Background(), Config{
+			TargetURL:          server.server.URL + "/mcp",
+			Endpoint:           server.server.URL + "/mcp",
+			Era:                "auto",
+			ActiveConformance:  true,
+			AllowPrivateTarget: true,
+			RequestTimeout:     2 * time.Second,
+			ProbeBudget:        600 * time.Millisecond,
+			TLSConfig:          transport.TLSClientConfig.Clone(),
+			WebhookListen:      "127.0.0.1:0",
+			WebhookCallbackURL: "https://127.0.0.1:0",
+			WebhookTLSCert:     certFile,
+			WebhookTLSKey:      keyFile,
+			Checks: []Check{{
+				Name:              "events-webhooks",
+				CheckID:           "EVT-01",
+				RequiresDiscovery: true,
+				Run:               CheckEventsAndWebhooks,
+			}},
+			Policy: model.Policy{FailOn: "high", Strict: true},
+		})
+		runDone <- runOutcome{result: result, err: err}
+	}()
+	select {
+	case <-unsubscribeStarted:
+	case outcome := <-runDone:
+		t.Fatalf("Run returned before deferred events/unsubscribe started: result=%+v err=%v", outcome.result, outcome.err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for deferred events/unsubscribe")
+	}
+	select {
+	case outcome := <-runDone:
+		t.Fatalf("Run returned before deferred events/unsubscribe completed: result=%+v err=%v", outcome.result, outcome.err)
+	default:
+	}
+	close(releaseUnsubscribe)
+	outcome := <-runDone
+	if outcome.err != nil {
+		t.Fatalf("Run: %v", outcome.err)
+	}
+	result := outcome.result
 	if !unsubscribed.Load() {
 		t.Fatal("Run returned before deferred events/unsubscribe completed")
 	}

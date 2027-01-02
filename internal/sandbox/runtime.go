@@ -21,13 +21,57 @@ import (
 	"github.com/Timatoot/telltale/internal/sandbox/seccomp"
 )
 
-const cleanupTimeout = 10 * time.Second
+const (
+	cleanupTimeout    = 10 * time.Second
+	cleanupRetry      = 250 * time.Millisecond
+	statePollInterval = 20 * time.Millisecond
+)
 
 var (
 	errGraceStop = errors.New("session closing")
 	gracePeriod  = 2 * time.Second
 	exitGrace    = 250 * time.Millisecond
 )
+
+// sessionTiming carries unexported per-session test overrides. Zero values
+// keep the production defaults.
+type sessionTiming struct {
+	gracePeriod   time.Duration
+	exitGrace     time.Duration
+	watchInterval time.Duration
+	cleanupRetry  time.Duration
+	settleWindow  time.Duration
+	statePoll     time.Duration
+	// exitWaitHook lets tests deterministically hold a fast-crash peer alive
+	// until the start path reaches its exit wait.
+	exitWaitHook func()
+}
+
+func (t sessionTiming) withDefaults() sessionTiming {
+	if t.gracePeriod <= 0 {
+		t.gracePeriod = gracePeriod
+	}
+	if t.exitGrace <= 0 {
+		t.exitGrace = exitGrace
+	}
+	if t.watchInterval <= 0 {
+		t.watchInterval = watchInterval
+	}
+	if t.cleanupRetry <= 0 {
+		t.cleanupRetry = cleanupRetry
+	}
+	if t.settleWindow <= 0 {
+		t.settleWindow = fsSettleCheckWindow
+	}
+	if t.statePoll <= 0 {
+		t.statePoll = statePollInterval
+	}
+	return t
+}
+
+func (s *Session) timing() sessionTiming {
+	return s.spec.timing.withDefaults()
+}
 
 func wrapTimeout(err error) error {
 	if errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, mcpclient.ErrTimeout) {
@@ -206,7 +250,7 @@ func (r ContainerRuntime) CreateSession(ctx context.Context, spec SessionSpec) (
 		}
 		cleanupErr := r.ForceCleanup(ctx, s.runID)
 		if cleanupErr != nil {
-			time.Sleep(250 * time.Millisecond)
+			time.Sleep(s.timing.withDefaults().cleanupRetry)
 			cleanupErr = r.ForceCleanup(ctx, s.runID)
 		}
 		seccompErr := cleanupSeccomp()
@@ -296,7 +340,7 @@ type StdioSession struct {
 func (s *StdioSession) Close() error {
 	s.closing.Store(true)
 	_ = s.stdin.Close()
-	timer := time.NewTimer(gracePeriod)
+	timer := time.NewTimer(s.owner.timing().gracePeriod)
 	select {
 	case <-s.exited:
 	case <-timer.C:
@@ -441,7 +485,7 @@ func (s *Session) StartRaw(ctx context.Context) (*RawStdioSession, error) {
 func (s *RawStdioSession) Close() error {
 	s.closing.Store(true)
 	_ = s.stdin.Close()
-	timer := time.NewTimer(gracePeriod)
+	timer := time.NewTimer(s.owner.timing().gracePeriod)
 	select {
 	case <-s.exited:
 	case <-timer.C:
@@ -512,6 +556,7 @@ func (s *Session) startProcess(parent context.Context, cgroupRoot string) (*stdi
 	if s.spec.prefixSibling != "" {
 		mounts["/workspace-telltale"] = s.spec.prefixSibling
 	}
+	timing := s.timing()
 	watcher, err := NewFSWatcher(mounts)
 	if err != nil {
 		_ = stdin.Close()
@@ -521,9 +566,10 @@ func (s *Session) startProcess(parent context.Context, cgroupRoot string) (*stdi
 		release()
 		return nil, errors.Join(err, removeSession(ctx, s.id), s.cleanupTelemetry())
 	}
+	watcher.settleCheckWindow = timing.settleWindow
 	s.watcher = watcher
 	cmd.Stdout, cmd.Stderr = out, diag
-	joinWatch := armWatchdog(ctx, s.spec.workspace, stop, s.spec.restrictedMut)
+	joinWatch := armWatchdogWithInterval(timing.watchInterval, ctx, s.spec.workspace, stop, s.spec.restrictedMut)
 	err = cmd.Start()
 	if err != nil {
 		_ = stdout.Close()
@@ -572,7 +618,7 @@ func (s *Session) startProcess(parent context.Context, cgroupRoot string) (*stdi
 		release()
 		close(stream.done)
 	}()
-	if err := s.checkRunning(ctx, cgroupRoot, stream.exited); err != nil {
+	if err := s.checkRunning(ctx, cgroupRoot, stream.exited, timing); err != nil {
 		stop(err)
 		_ = stdout.Close()
 		_ = stderr.Close()
@@ -582,7 +628,7 @@ func (s *Session) startProcess(parent context.Context, cgroupRoot string) (*stdi
 	return stream, nil
 }
 
-func (s *Session) checkRunning(ctx context.Context, cgroupRoot string, exited <-chan struct{}) error {
+func (s *Session) checkRunning(ctx context.Context, cgroupRoot string, exited <-chan struct{}, timing sessionTiming) error {
 	for {
 		data, err := podmanOutput(ctx, "container", "inspect", "--format", "{{json .State}}", "--", s.id)
 		if cause := context.Cause(ctx); cause != nil {
@@ -595,7 +641,10 @@ func (s *Session) checkRunning(ctx context.Context, cgroupRoot string, exited <-
 		}
 		var state struct{ Status, CgroupPath string }
 		if err != nil || json.Unmarshal(data, &state) != nil {
-			if exitedWithin(ctx, exited, exitGrace) {
+			if timing.exitWaitHook != nil {
+				timing.exitWaitHook()
+			}
+			if exitedWithin(ctx, exited, timing.exitGrace) {
 				return mcpclient.ErrServerCrash
 			}
 			if cause := context.Cause(ctx); cause != nil {
@@ -609,7 +658,10 @@ func (s *Session) checkRunning(ctx context.Context, cgroupRoot string, exited <-
 			if err == nil {
 				return nil
 			}
-			if errors.Is(err, fs.ErrNotExist) && exitedWithin(ctx, exited, exitGrace) {
+			if errors.Is(err, fs.ErrNotExist) && timing.exitWaitHook != nil {
+				timing.exitWaitHook()
+			}
+			if errors.Is(err, fs.ErrNotExist) && exitedWithin(ctx, exited, timing.exitGrace) {
 				return mcpclient.ErrServerCrash
 			}
 			if cause := context.Cause(ctx); cause != nil {
@@ -617,7 +669,7 @@ func (s *Session) checkRunning(ctx context.Context, cgroupRoot string, exited <-
 			}
 			return err
 		case "configured", "created", "initialized":
-			timer := time.NewTimer(20 * time.Millisecond)
+			timer := time.NewTimer(timing.statePoll)
 			select {
 			case <-ctx.Done():
 				timer.Stop()

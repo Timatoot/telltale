@@ -273,6 +273,16 @@ func TestRootlessIsolation(t *testing.T) {
 			<-svcDone
 		})
 
+		watcher, err := NewFSWatcher(map[string]string{"/sock": sockDir})
+		if err != nil {
+			svcCancel()
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := watcher.Close(); err != nil {
+				t.Error(err)
+			}
+		})
 		deadline := time.Now().Add(5 * time.Second)
 		for {
 			if _, err := os.Lstat(sock); err == nil {
@@ -283,10 +293,16 @@ func TestRootlessIsolation(t *testing.T) {
 				t.Fatalf("podman system service exited before socket ready: %v", serviceErr)
 			default:
 			}
-			if time.Now().After(deadline) {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
 				t.Fatalf("timed out waiting for Podman socket %s", sock)
 			}
-			time.Sleep(25 * time.Millisecond)
+			waitCtx, cancelWait := context.WithTimeout(t.Context(), remaining)
+			_, waitErr := watcher.WaitSettle(waitCtx, 5*time.Millisecond, remaining)
+			cancelWait()
+			if waitErr != nil {
+				t.Fatalf("timed out waiting for Podman socket %s: %v", sock, waitErr)
+			}
 		}
 
 		cfgDir := t.TempDir()

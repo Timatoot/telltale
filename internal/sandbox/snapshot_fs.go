@@ -272,11 +272,14 @@ const maxWatchUnstable = 3
 // armWatchdog schedules the first sample before the attach process starts.
 // Its independent context keeps sampling during graceful and forced teardown.
 // The owner must stop and join it, including when cmd.Start fails.
-func armWatchdog(session context.Context, workspace string, abort context.CancelCauseFunc, additional ...string) func() error {
-	joins := []func() error{armDirectoryWatchdog(session, workspace, abort)}
+func armWatchdogWithInterval(interval time.Duration, session context.Context, workspace string, abort context.CancelCauseFunc, additional ...string) func() error {
+	if interval <= 0 {
+		interval = watchInterval
+	}
+	joins := []func() error{armDirectoryWatchdog(session, workspace, abort, interval)}
 	for _, dir := range additional {
 		if dir != "" {
-			joins = append(joins, armDirectoryWatchdog(session, dir, abort))
+			joins = append(joins, armDirectoryWatchdog(session, dir, abort, interval))
 		}
 	}
 	return func() error {
@@ -288,11 +291,11 @@ func armWatchdog(session context.Context, workspace string, abort context.Cancel
 	}
 }
 
-func armDirectoryWatchdog(session context.Context, workspace string, abort context.CancelCauseFunc) func() error {
+func armDirectoryWatchdog(session context.Context, workspace string, abort context.CancelCauseFunc, interval time.Duration) func() error {
 	ctx, stop := context.WithCancel(context.WithoutCancel(session))
 	var outcome error
 	done := make(chan struct{})
-	ticker := time.NewTicker(watchInterval)
+	ticker := time.NewTicker(interval)
 	go func() {
 		defer close(done)
 		defer ticker.Stop()

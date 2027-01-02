@@ -16,16 +16,29 @@ func semaphoreState(s *WeightedSemaphore) (used, waiting int) {
 
 func waitForSemaphoreWaiters(t *testing.T, s *WeightedSemaphore, want int) {
 	t.Helper()
-	deadline := time.Now().Add(time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	s.mu.Lock()
+	if s.waitersChanged == nil {
+		s.waitersChanged = make(chan struct{}, 1)
+	}
+	changed := s.waitersChanged
 	for {
-		_, waiting := semaphoreState(s)
+		waiting := len(s.waiters)
 		if waiting == want {
+			s.mu.Unlock()
 			return
 		}
-		if time.Now().After(deadline) {
+		s.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			s.mu.Lock()
+			waiting = len(s.waiters)
+			s.mu.Unlock()
 			t.Fatalf("semaphore waiters = %d, want %d", waiting, want)
 		}
-		time.Sleep(time.Millisecond)
+		s.mu.Lock()
 	}
 }
 
@@ -87,9 +100,21 @@ func TestWeightedSemaphoreCapsAndReleasesWeight(t *testing.T) {
 func TestWeightedSemaphoreConcurrentWorkersRespectCapacity(t *testing.T) {
 	const limit = 4
 	sem := NewWeightedSemaphore(limit)
+	sem.mu.Lock()
+	sem.waitersChanged = make(chan struct{}, 1)
+	changed := sem.waitersChanged
+	sem.mu.Unlock()
 	var mu sync.Mutex
-	active, peak := 0, 0
+	active, peak, acquired := 0, 0, 0
 	start := make(chan struct{})
+	releaseGate := make(chan struct{})
+	activeChanged := make(chan struct{}, 1)
+	signalActive := func() {
+		select {
+		case activeChanged <- struct{}{}:
+		default:
+		}
+	}
 	errs := make(chan error, 12)
 	var wg sync.WaitGroup
 	for i := range 12 {
@@ -105,18 +130,40 @@ func TestWeightedSemaphoreConcurrentWorkersRespectCapacity(t *testing.T) {
 			}
 			mu.Lock()
 			active += weight
+			acquired++
 			if active > peak {
 				peak = active
 			}
 			mu.Unlock()
-			time.Sleep(10 * time.Millisecond)
+			signalActive()
+			<-releaseGate
 			mu.Lock()
 			active -= weight
+			acquired--
 			mu.Unlock()
+			signalActive()
 			release()
 		}()
 	}
 	close(start)
+	contendCtx, cancelContend := context.WithTimeout(t.Context(), time.Second)
+	defer cancelContend()
+	for {
+		mu.Lock()
+		heldWorkers := acquired
+		mu.Unlock()
+		_, waiting := semaphoreState(sem)
+		if heldWorkers+waiting == 12 {
+			break
+		}
+		select {
+		case <-changed:
+		case <-activeChanged:
+		case <-contendCtx.Done():
+			t.Fatalf("workers did not contend: acquired=%d waiting=%d", heldWorkers, waiting)
+		}
+	}
+	close(releaseGate)
 	wg.Wait()
 	close(errs)
 	for err := range errs {

@@ -760,12 +760,15 @@ func TestRunProbeTimeoutPreservesGraceFindings(t *testing.T) {
 	server := discoverSuccessServer(t)
 	high := model.Finding{ID: "GRACE-HIGH", Severity: model.High, Title: "grace", Summary: "s", Remediation: "r"}
 	low := model.Finding{ID: "GRACE-LOW", Severity: model.Low, Title: "low", Summary: "s", Remediation: "r"}
+	graceEntered := make(chan struct{})
+	releaseGrace := make(chan struct{})
 	check := Check{
 		Name:    "grace-findings",
 		CheckID: "GRC-01",
 		Run: func(cc *CheckContext) CheckResult {
 			<-cc.Done()
-			time.Sleep(15 * time.Millisecond)
+			close(graceEntered)
+			<-releaseGrace
 			return CheckResult{
 				Status:           StatusCompleted,
 				Detail:           "partial probe detail",
@@ -778,10 +781,33 @@ func TestRunProbeTimeoutPreservesGraceFindings(t *testing.T) {
 	cfg.ProbeBudget = 80 * time.Millisecond
 	cfg.Checks = []Check{check}
 	cfg.Policy = model.Policy{FailOn: "high", Strict: true}
-	result, err := Run(context.Background(), cfg)
-	if err != nil {
-		t.Fatalf("Run: %v", err)
+	type runOutcome struct {
+		result *Result
+		err    error
 	}
+	runDone := make(chan runOutcome, 1)
+	go func() {
+		result, err := Run(context.Background(), cfg)
+		runDone <- runOutcome{result: result, err: err}
+	}()
+	select {
+	case <-graceEntered:
+	case outcome := <-runDone:
+		t.Fatalf("Run returned before grace check entered: result=%+v err=%v", outcome.result, outcome.err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for probe budget timeout")
+	}
+	select {
+	case outcome := <-runDone:
+		t.Fatalf("Run returned before grace check completed: result=%+v err=%v", outcome.result, outcome.err)
+	default:
+	}
+	close(releaseGrace)
+	outcome := <-runDone
+	if outcome.err != nil {
+		t.Fatalf("Run: %v", outcome.err)
+	}
+	result := outcome.result
 	if len(result.Checks) != 1 {
 		t.Fatalf("checks = %+v", result.Checks)
 	}

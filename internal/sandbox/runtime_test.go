@@ -1,6 +1,37 @@
 package sandbox
 
 import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/Timatoot/telltale/internal/mcpclient"
+)
+
+// The test binary is race-instrumented; spawning it per Podman call dominates
+// runtime. Build one tiny non-race fake Podman once in TestMain instead.
+func fakePodmanProgram() string {
+	return strings.NewReplacer(
+		"__CONTAINER_ID__", strconv.Quote(containerID),
+		"__IMAGE_ID__", strconv.Quote(imageID),
+		"__HOST_JSON__", strconv.Quote(hostJSON),
+		"__IMAGE_JSON__", strconv.Quote(imageJSON),
+		"__INSPECT_JSON__", strconv.Quote(inspectJSON),
+	).Replace(fakePodmanSource)
+}
+
+const fakePodmanSource = `package main
+
+import (
 	"bufio"
 	"context"
 	"encoding/json"
@@ -9,18 +40,41 @@ import (
 	"io/fs"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
-	"testing"
-	"time"
-
-	"github.com/Timatoot/telltale/internal/mcpclient"
 )
 
-// TestMain re-execs this binary as podman. The private directory models
-// runtime metadata and the host cgroup filesystem, independent of the peer.
+const (
+	containerID = __CONTAINER_ID__
+	imageID     = __IMAGE_ID__
+	hostJSON    = __HOST_JSON__
+	imageJSON   = __IMAGE_JSON__
+	inspectJSON = __INSPECT_JSON__
+)
+
+func main() {
+	if os.Getenv("XDG_CONFIG_HOME") == os.Getenv("PATH") {
+		os.Exit(fakeSessionCLI(os.Getenv("XDG_CONFIG_HOME"), os.Args[1:]))
+	}
+	var output string
+	args := os.Args[1:]
+	switch {
+	case slices.Equal(args, []string{"info", "--format", "json"}):
+		output = hostJSON
+	case slices.Equal(args, []string{"image", "exists", "--", "fixture"}):
+	case slices.Equal(args, []string{"image", "inspect", "--", "fixture"}):
+		output = imageJSON
+	case slices.Equal(args, []string{"container", "inspect", "--", containerID}):
+		output = inspectJSON
+	default:
+		os.Exit(2)
+	}
+	if _, err := os.Stdout.WriteString(output); err != nil {
+		os.Exit(2)
+	}
+}
+
 func fakeSessionCLI(dir string, args []string) int {
 	if len(args) == 0 {
 		return 2
@@ -71,7 +125,14 @@ func fakeSessionCLI(dir string, args []string) int {
 			return fakeLockedStart(root)
 		}
 		if _, err := root.Stat("fast-crash"); err == nil {
-			time.Sleep(30 * time.Millisecond)
+			if hold, err := root.Open("crash-hold"); err == nil {
+				defer func() { _ = hold.Close() }()
+				if err := syscall.Flock(int(hold.Fd()), syscall.LOCK_SH); err != nil {
+					return 2
+				}
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return 2
+			}
 			return 1
 		}
 		fmt.Fprint(os.Stderr, strings.Repeat(".", 65540)+"tail")
@@ -93,7 +154,9 @@ func fakeSessionCLI(dir string, args []string) int {
 			}
 		}
 		if _, err := root.Stat("ignore-eof"); err == nil {
-			time.Sleep(10 * time.Second)
+			for {
+				syscall.Pause()
+			}
 		}
 		if _, err := root.Stat("exit-nonzero-on-eof"); err == nil {
 			return 1
@@ -128,15 +191,13 @@ func fakeSessionCLI(dir string, args []string) int {
 				return 2
 			}
 		}
-		for {
-			_, err := root.Stat("hold-removal")
-			if os.IsNotExist(err) {
-				break
-			}
-			if err != nil {
+		if hold, err := root.Open("hold-removal"); err == nil {
+			defer func() { _ = hold.Close() }()
+			if err := syscall.Flock(int(hold.Fd()), syscall.LOCK_SH); err != nil {
 				return 2
 			}
-			time.Sleep(10 * time.Millisecond)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return 2
 		}
 		if err := root.Remove(containerID); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return 2
@@ -163,9 +224,11 @@ func fakeLockedStart(root *os.Root) int {
 	}
 	<-ctx.Done()
 	// Hold the lock until WaitDelay terminates this synthetic attach process.
-	time.Sleep(10 * time.Second)
-	return 0
+	for {
+		syscall.Pause()
+	}
 }
+`
 
 func writeFixture(t *testing.T, path, data string) {
 	t.Helper()
@@ -183,11 +246,7 @@ func writeFixture(t *testing.T, path, data string) {
 func sessionFixture(t *testing.T) (SessionSpec, string) {
 	t.Helper()
 	dir := t.TempDir()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(exe, filepath.Join(dir, "podman")); err != nil {
+	if err := os.Symlink(fakePodmanBin, filepath.Join(dir, "podman")); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
@@ -209,6 +268,14 @@ func sessionFixture(t *testing.T) (SessionSpec, string) {
 	// Model a rootless actor independently of the UID running the unit tests.
 	spec := mounts.SessionSpec(fixtureSpec(t).image, "run-1", 30*time.Second+1, nil)
 	spec.uid, spec.gid = 1000, 1001
+	spec.timing = sessionTiming{
+		gracePeriod:   50 * time.Millisecond,
+		exitGrace:     20 * time.Millisecond,
+		watchInterval: 15 * time.Millisecond,
+		cleanupRetry:  10 * time.Millisecond,
+		settleWindow:  15 * time.Millisecond,
+		statePoll:     10 * time.Millisecond,
+	}
 	data := strings.NewReplacer("/run-fixture/work", w, "/run-fixture/private", r).Replace(inspectJSON)
 	writeFixture(t, filepath.Join(dir, "inspection"), data)
 	writeFixture(t, filepath.Join(dir, "state"), `{"Status":"running","CgroupPath":"/group"}`)
@@ -306,6 +373,9 @@ func TestCreateSessionRetriesCleanup(t *testing.T) {
 }
 
 func TestStartRetriesRemovalAfterCanceledAttachExits(t *testing.T) {
+	origWaitDelay := podmanWaitDelay
+	podmanWaitDelay = 20 * time.Millisecond
+	t.Cleanup(func() { podmanWaitDelay = origWaitDelay })
 	spec, dir := sessionFixture(t)
 	writeFixture(t, filepath.Join(dir, "start-lock"), "")
 	writeFixture(t, filepath.Join(dir, "state"), `{"Status":"created"}`)
@@ -403,6 +473,24 @@ func TestStartFastCrashNotFatal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			spec, dir := sessionFixture(t)
 			writeFixture(t, filepath.Join(dir, "fast-crash"), "")
+			holdFile, err := fixtureRoot(t, dir).OpenFile("crash-hold", os.O_CREATE|os.O_RDWR, 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Flock(int(holdFile.Fd()), syscall.LOCK_EX); err != nil {
+				_ = holdFile.Close()
+				t.Fatal(err)
+			}
+			var releaseOnce sync.Once
+			releaseHold := func() {
+				releaseOnce.Do(func() {
+					_ = syscall.Flock(int(holdFile.Fd()), syscall.LOCK_UN)
+					_ = holdFile.Close()
+				})
+			}
+			t.Cleanup(releaseHold)
+			spec.timing.exitGrace = time.Second
+			spec.timing.exitWaitHook = releaseHold
 			tc.prep(t, dir)
 			s, err := (ContainerRuntime{}).CreateSession(t.Context(), spec)
 			if err != nil {
@@ -454,10 +542,6 @@ func TestStartTimeoutWrapped(t *testing.T) {
 
 func TestCloseGraceAndPostEOFExit(t *testing.T) {
 	t.Run("ignore EOF", func(t *testing.T) {
-		orig := gracePeriod
-		gracePeriod = 100 * time.Millisecond
-		t.Cleanup(func() { gracePeriod = orig })
-
 		spec, dir := sessionFixture(t)
 		writeFixture(t, filepath.Join(dir, "ignore-eof"), "")
 		s, err := (ContainerRuntime{}).CreateSession(t.Context(), spec)

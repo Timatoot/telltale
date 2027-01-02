@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,16 +30,32 @@ func startTestFSWatcher(t *testing.T, mounts map[string]string) *FSWatcher {
 func waitFSEvent(t *testing.T, w *FSWatcher, since time.Time, match func(FSEvent) bool) FSEvent {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	for {
 		for _, event := range w.EventsSince(since) {
 			if match(event) {
 				return event
 			}
 		}
-		time.Sleep(5 * time.Millisecond)
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			t.Fatalf("timed out waiting for fs event; observed %+v", w.EventsSince(since))
+		}
+		if err := w.waitSignal(t.Context(), remaining); err != nil {
+			t.Fatal(err)
+		}
 	}
-	t.Fatalf("timed out waiting for fs event; observed %+v", w.EventsSince(since))
-	return FSEvent{}
+}
+
+// settleSignalContext reports when WaitSettle enters its blocking wait.
+type settleSignalContext struct {
+	context.Context
+	once    sync.Once
+	waiting chan struct{}
+}
+
+func (c *settleSignalContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Context.Done()
 }
 
 func hasFSEvent(events []FSEvent, kind FSEventKind, mount, name string) bool {
@@ -51,6 +68,7 @@ func hasFSEvent(events []FSEvent, kind FSEventKind, mount, name string) bool {
 }
 
 func TestFSWatcherOpenReadOnlyCanary(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	const fileID = "canary-file-id"
 	writeFixture(t, filepath.Join(dir, fileID), "sample canary\n")
@@ -73,6 +91,7 @@ func TestFSWatcherOpenReadOnlyCanary(t *testing.T) {
 }
 
 func TestFSWatcherMutationKinds(t *testing.T) {
+	t.Parallel()
 	workspace := t.TempDir()
 	restrictedMut := t.TempDir()
 	w := startTestFSWatcher(t, map[string]string{
@@ -120,6 +139,7 @@ func TestFSWatcherMutationKinds(t *testing.T) {
 }
 
 func TestFSWatcherWorkspaceSeedSubdir(t *testing.T) {
+	t.Parallel()
 	workspace := t.TempDir()
 	if err := os.Mkdir(filepath.Join(workspace, "seed"), 0o700); err != nil {
 		t.Fatal(err)
@@ -172,22 +192,34 @@ func TestFSWatcherWaitSettle(t *testing.T) {
 	}
 
 	root := fixtureRoot(t, dir)
-	writeDone := make(chan error, 1)
+	waiting := make(chan struct{})
+	probe := &settleSignalContext{Context: t.Context(), waiting: waiting}
+	type settleResult struct {
+		events  []FSEvent
+		err     error
+		elapsed time.Duration
+	}
+	results := make(chan settleResult, 1)
+	startedAt := time.Now()
 	go func() {
-		time.Sleep(20 * time.Millisecond)
-		writeDone <- root.WriteFile("late.txt", []byte("late"), 0o600)
+		settled, settleErr := w.WaitSettle(probe, 50*time.Millisecond, 400*time.Millisecond)
+		results <- settleResult{events: settled, err: settleErr, elapsed: time.Since(startedAt)}
 	}()
-	start = time.Now()
-	events, err = w.WaitSettle(t.Context(), 50*time.Millisecond, 400*time.Millisecond)
-	elapsed := time.Since(start)
-	if err != nil {
+	select {
+	case <-waiting:
+	case res := <-results:
+		t.Fatalf("WaitSettle returned before waiting for activity: %+v", res)
+	}
+	if err := root.WriteFile("late.txt", []byte("late"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if writeErr := <-writeDone; writeErr != nil {
-		t.Fatal(writeErr)
+	res := <-results
+	if res.err != nil {
+		t.Fatal(res.err)
 	}
-	if elapsed >= 250*time.Millisecond {
-		t.Fatalf("WaitSettle with immediate event took %v, want < 250ms", elapsed)
+	events = res.events
+	if res.elapsed >= 250*time.Millisecond {
+		t.Fatalf("WaitSettle with immediate event took %v, want < 250ms", res.elapsed)
 	}
 	if !hasFSEvent(events, FSEventCreate, "/workspace", "late.txt") {
 		t.Fatalf("missing create event for late write: %+v", events)
@@ -201,6 +233,7 @@ func TestFSWatcherWaitSettle(t *testing.T) {
 }
 
 func TestFSWatcherSubdirAndOverflowDirty(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	w := startTestFSWatcher(t, map[string]string{"/workspace": dir})
 
@@ -236,6 +269,7 @@ func TestFSWatcherSubdirAndOverflowDirty(t *testing.T) {
 }
 
 func TestFSWatcherRingBoundAndDrain(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	w := startTestFSWatcher(t, map[string]string{"/workspace": dir})
 
@@ -277,6 +311,7 @@ func TestFSWatcherRingBoundAndDrain(t *testing.T) {
 }
 
 func TestFSWatcherInvalidMounts(t *testing.T) {
+	t.Parallel()
 	valid := t.TempDir()
 	fileDir := t.TempDir()
 	file := filepath.Join(fileDir, "file")
@@ -303,6 +338,7 @@ func TestFSWatcherInvalidMounts(t *testing.T) {
 }
 
 func TestFSWatcherCloseClean(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	for range 5 {
 		w, err := NewFSWatcher(map[string]string{"/workspace": dir})

@@ -14,6 +14,8 @@ type WeightedSemaphore struct {
 	limit   int
 	used    int
 	waiters []*semaphoreWaiter
+	// waitersChanged is an optional test hook woken on waiter changes.
+	waitersChanged chan struct{}
 }
 
 type semaphoreWaiter struct {
@@ -48,6 +50,7 @@ func (s *WeightedSemaphore) Acquire(ctx context.Context, weight int) (func(), er
 	}
 	waiter := &semaphoreWaiter{weight: weight, ready: make(chan struct{})}
 	s.waiters = append(s.waiters, waiter)
+	s.signalWaitersLocked()
 	s.mu.Unlock()
 
 	select {
@@ -69,8 +72,19 @@ func (s *WeightedSemaphore) Acquire(ctx context.Context, weight int) (func(), er
 			s.removeWaiterLocked(waiter)
 		}
 		s.dispatchLocked()
+		s.signalWaitersLocked()
 		s.mu.Unlock()
 		return nil, ctx.Err()
+	}
+}
+
+func (s *WeightedSemaphore) signalWaitersLocked() {
+	if s.waitersChanged == nil {
+		return
+	}
+	select {
+	case s.waitersChanged <- struct{}{}:
+	default:
 	}
 }
 
@@ -87,10 +101,11 @@ func (s *WeightedSemaphore) releaseFunc(weight int) func() {
 }
 
 func (s *WeightedSemaphore) dispatchLocked() {
+	dispatched := false
 	for len(s.waiters) > 0 {
 		waiter := s.waiters[0]
 		if s.used+waiter.weight > s.limit {
-			return
+			break
 		}
 		s.waiters[0] = nil
 		s.waiters = s.waiters[1:]
@@ -100,6 +115,10 @@ func (s *WeightedSemaphore) dispatchLocked() {
 		s.used += waiter.weight
 		waiter.granted = true
 		close(waiter.ready)
+		dispatched = true
+	}
+	if dispatched {
+		s.signalWaitersLocked()
 	}
 }
 

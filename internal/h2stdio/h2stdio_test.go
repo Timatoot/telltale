@@ -30,6 +30,17 @@ type discardWriteCloser struct{ io.Writer }
 
 func (discardWriteCloser) Close() error { return nil }
 
+type notifyReadCloser struct {
+	io.ReadCloser
+	once    sync.Once
+	started chan struct{}
+}
+
+func (r *notifyReadCloser) Read(p []byte) (int, error) {
+	r.once.Do(func() { close(r.started) })
+	return r.ReadCloser.Read(p)
+}
+
 type settingEntry struct {
 	id    uint16
 	value uint32
@@ -828,14 +839,19 @@ func TestPipeConnSettingsACKAndConcurrentDeadlines(t *testing.T) {
 
 	t.Run("concurrent SetReadDeadline unblocks active Read", func(t *testing.T) {
 		peerRead, _ := io.Pipe()
-		conn := h2stdio.NewPipeConn(peerRead, discardWriteCloser{io.Discard})
+		started := make(chan struct{})
+		conn := h2stdio.NewPipeConn(&notifyReadCloser{ReadCloser: peerRead, started: started}, discardWriteCloser{io.Discard})
 		t.Cleanup(func() { _ = conn.Close() })
 		errCh := make(chan error, 1)
 		go func() {
 			_, err := conn.Read(make([]byte, 16))
 			errCh <- err
 		}()
-		time.Sleep(30 * time.Millisecond)
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("Read did not start")
+		}
 		if err := conn.SetReadDeadline(time.Now()); err != nil {
 			t.Fatalf("SetReadDeadline: %v", err)
 		}

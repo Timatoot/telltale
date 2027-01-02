@@ -29,6 +29,7 @@ type createSpec struct {
 	envCanary                    *config.EnvVar
 	seccompProfilePath           string
 	seccompReceiverSocket        string
+	timing                       sessionTiming
 }
 
 const seccompReceiverAnnotation = "run.oci.seccomp.receiver"

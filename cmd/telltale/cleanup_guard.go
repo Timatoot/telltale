@@ -20,6 +20,9 @@ import (
 const guardArg = "__cleanup_guard"
 const guardWait = 70 * time.Second
 
+// cleanupGuardExecutable is overridable by tests to run a lightweight helper.
+var cleanupGuardExecutable = os.Executable
+
 type runResources struct {
 	ID  string
 	Dir string
@@ -32,7 +35,7 @@ type cleanupGuard struct {
 }
 
 func startCleanupGuard(ctx context.Context) (*cleanupGuard, error) {
-	exe, err := os.Executable()
+	exe, err := cleanupGuardExecutable()
 	if err != nil {
 		return nil, err
 	}

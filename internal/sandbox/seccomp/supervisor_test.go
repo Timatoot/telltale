@@ -1347,12 +1347,11 @@ func TestSupervisorRecvENOENTRetries(t *testing.T) {
 
 func TestSupervisorEndWindowWaitsForInFlightDispatch(t *testing.T) {
 	ops := &mockNotifOps{}
-	unblocked := make(chan struct{})
+	sendEntered := make(chan struct{})
+	releaseSend := make(chan struct{})
 	ops.sendFn = func(_ int, _ NotifResponse) error {
-		close(unblocked)
-		// Simulate scheduler delay between kernel unblocking the container
-		// and supervisor reaching recordEvent.
-		time.Sleep(25 * time.Millisecond)
+		close(sendEntered)
+		<-releaseSend
 		return nil
 	}
 	mem := newFakeMemory(4096)
@@ -1367,8 +1366,24 @@ func TestSupervisorEndWindowWaitsForInFlightDispatch(t *testing.T) {
 		sup.handleNotification(15, &req)
 	}()
 
-	<-unblocked
-	events := sup.EndWindow(window)
+	<-sendEntered
+	endDone := make(chan []SyscallEvent, 1)
+	go func() { endDone <- sup.EndWindow(window) }()
+	for {
+		select {
+		case events := <-endDone:
+			t.Fatalf("EndWindow returned before in-flight dispatch completed: %+v", events)
+		default:
+		}
+		if sup.dispatchMu.TryRLock() {
+			sup.dispatchMu.RUnlock()
+			runtime.Gosched()
+			continue
+		}
+		break
+	}
+	close(releaseSend)
+	events := <-endDone
 	<-done
 
 	if len(events) != 1 || events[0].Path != "/restricted/race-check" {

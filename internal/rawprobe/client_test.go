@@ -1483,7 +1483,8 @@ func TestClientDoParallelSynchronizedDispatchAndOrder(t *testing.T) {
 }
 
 func TestClientDoParallelBoundedConcurrencyAndDeterministicOrder(t *testing.T) {
-	var active, maxActive atomic.Int32
+	var active, maxActive, arrived atomic.Int32
+	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cur := active.Add(1)
 		for {
@@ -1492,9 +1493,18 @@ func TestClientDoParallelBoundedConcurrencyAndDeterministicOrder(t *testing.T) {
 				break
 			}
 		}
-		defer active.Add(-1)
+		if arrived.Add(1) == maxParallelRequests {
+			close(release)
+		}
+		select {
+		case <-release:
+		case <-time.After(2 * time.Second):
+			active.Add(-1)
+			w.WriteHeader(http.StatusGatewayTimeout)
+			return
+		}
 		body, _ := io.ReadAll(r.Body)
-		time.Sleep(25 * time.Millisecond)
+		active.Add(-1)
 		_, _ = w.Write([]byte("reply:" + string(body)))
 	}))
 	t.Cleanup(srv.Close)

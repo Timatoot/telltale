@@ -1,12 +1,14 @@
 package opengrep
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -68,21 +70,24 @@ printf 'ok\n'
 
 func TestSinkAnalyzerCommandReleasesWeightOnFailureAndCancel(t *testing.T) {
 	stage := t.TempDir()
-	callLog := filepath.Join(t.TempDir(), "calls.log")
+	startedFIFO := filepath.Join(t.TempDir(), "started")
+	if err := syscall.Mkfifo(startedFIFO, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	fakeDir := t.TempDir()
 	writeFakeOpengrep(t, fakeDir, `#!/bin/sh
 set -eu
 case "$1" in
   fail) exit 5 ;;
   slow)
-    printf 'started\n' >> "$CALL_LOG"
+    printf 'started\n' > "$STARTED_FIFO"
     sleep 10
     ;;
   *) printf 'ok\n' ;;
 esac
 `)
 	t.Setenv("PATH", fakeDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("CALL_LOG", callLog)
+	t.Setenv("STARTED_FIFO", startedFIFO)
 
 	sem := NewWeightedSemaphore(2)
 	a := SinkAnalyzer{Semaphore: sem}
@@ -104,17 +109,36 @@ esac
 		_, err := a.command(ctx, 2, stage, 1024, false, "slow")
 		result <- err
 	}()
-	deadline := time.Now().Add(time.Second)
-	for {
-		data, err := readRootFile(callLog)
-		if err == nil && strings.Contains(string(data), "started") {
-			break
+	fifoDir, err := os.OpenRoot(filepath.Dir(startedFIFO))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fifoDir.Close() }()
+	opened := make(chan *os.File, 1)
+	openErr := make(chan error, 1)
+	go func() {
+		f, err := fifoDir.Open(filepath.Base(startedFIFO))
+		if err != nil {
+			openErr <- err
+			return
 		}
-		if time.Now().After(deadline) {
-			cancel()
-			t.Fatal("slow command did not start")
-		}
-		time.Sleep(time.Millisecond)
+		opened <- f
+	}()
+	var started *os.File
+	select {
+	case started = <-opened:
+	case err := <-openErr:
+		cancel()
+		t.Fatal(err)
+	case <-time.After(time.Second):
+		cancel()
+		t.Fatal("slow command did not start")
+	}
+	line, readErr := bufio.NewReader(started).ReadString('\n')
+	_ = started.Close()
+	if readErr != nil || line != "started\n" {
+		cancel()
+		t.Fatalf("slow command start signal = %q, %v", line, readErr)
 	}
 	cancel()
 	select {

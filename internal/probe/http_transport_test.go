@@ -1095,9 +1095,16 @@ func TestHTTPConcurrentIsolationDetectsCrossClientLeak(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var requests atomic.Int32
+			release := make(chan struct{})
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				requests.Add(1)
-				time.Sleep(15 * time.Millisecond)
+				if requests.Add(1) == concurrentIsolationPairCount*2 {
+					close(release)
+				}
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				}
 				body, _ := io.ReadAll(r.Body)
 				var env struct {
 					Method string `json:"method"`

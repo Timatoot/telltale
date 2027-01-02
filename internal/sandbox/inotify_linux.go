@@ -73,6 +73,8 @@ type FSWatcher struct {
 	readErr          error
 	closeOnce        sync.Once
 	closeErr         error
+	// settleCheckWindow overrides the initial no-activity check window.
+	settleCheckWindow time.Duration
 }
 
 // NewFSWatcher installs inotify watches on the given logical-mount to host
@@ -137,11 +139,12 @@ func NewFSWatcher(mounts map[string]string) (*FSWatcher, error) {
 		return nil, errors.New("inotify descriptor out of range")
 	}
 	w := &FSWatcher{
-		fd:       fd,
-		watches:  make(map[uint32]fsWatch, len(targets)),
-		notifyCh: make(chan struct{}, 1),
-		stopCh:   make(chan struct{}),
-		doneCh:   make(chan struct{}),
+		fd:                fd,
+		watches:           make(map[uint32]fsWatch, len(targets)),
+		notifyCh:          make(chan struct{}, 1),
+		stopCh:            make(chan struct{}),
+		doneCh:            make(chan struct{}),
+		settleCheckWindow: fsSettleCheckWindow,
 	}
 	mask := uint32(unix.IN_OPEN | unix.IN_CREATE | unix.IN_MODIFY | unix.IN_DELETE |
 		unix.IN_MOVED_TO | unix.IN_MOVED_FROM | unix.IN_DELETE_SELF)
@@ -450,7 +453,10 @@ func (w *FSWatcher) WaitSettle(ctx context.Context, quietWindow, maxWait time.Du
 	}
 
 	if !hasPending {
-		checkWindow := fsSettleCheckWindow
+		checkWindow := w.settleCheckWindow
+		if checkWindow <= 0 {
+			checkWindow = fsSettleCheckWindow
+		}
 		if maxWait < checkWindow {
 			checkWindow = maxWait
 		}

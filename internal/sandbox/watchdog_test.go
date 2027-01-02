@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -22,16 +23,40 @@ func exceedBytes(t *testing.T, workspace string) {
 
 func awaitFile(t *testing.T, path, contains string) {
 	t.Helper()
-	root := fixtureRoot(t, filepath.Dir(path))
+	dir, base := filepath.Dir(path), filepath.Base(path)
+	root := fixtureRoot(t, dir)
+	ready := func() bool {
+		data, err := root.ReadFile(base)
+		return err == nil && strings.Contains(string(data), contains)
+	}
+	if ready() {
+		return
+	}
+	watcher, err := NewFSWatcher(map[string]string{"/watch": dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := watcher.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if ready() {
+		return
+	}
 	deadline := time.Now().Add(8 * time.Second)
-	for time.Now().Before(deadline) {
-		data, err := root.ReadFile(filepath.Base(path))
-		if err == nil && strings.Contains(string(data), contains) {
+	for {
+		if ready() {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			t.Fatalf("did not observe %q in %s", contains, base)
+		}
+		if err := watcher.waitSignal(t.Context(), remaining); err != nil {
+			t.Fatal(err)
+		}
 	}
-	t.Fatalf("did not observe %q in %s", contains, filepath.Base(path))
 }
 
 func TestWatchdogBeforeReady(t *testing.T) {
@@ -86,8 +111,18 @@ func TestWatchdogDuringSession(t *testing.T) {
 			case "tools/call":
 				go func() { _, err := stream.CallTool(t.Context(), "echo", nil); done <- err }()
 			case "teardown":
-				hold := filepath.Join(dir, "hold-removal")
-				writeFixture(t, hold, "")
+				holdFile, err := fixtureRoot(t, dir).OpenFile("hold-removal", os.O_CREATE|os.O_RDWR, 0o600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := syscall.Flock(int(holdFile.Fd()), syscall.LOCK_EX); err != nil {
+					_ = holdFile.Close()
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					_ = syscall.Flock(int(holdFile.Fd()), syscall.LOCK_UN)
+					_ = holdFile.Close()
+				})
 				go func() { done <- stream.Close() }()
 				awaitFile(t, filepath.Join(dir, "commands"), "rm --force")
 				exceedBytes(t, spec.workspace)
@@ -98,7 +133,10 @@ func TestWatchdogDuringSession(t *testing.T) {
 				case <-time.After(3 * time.Second):
 					t.Fatal("watchdog stopped before removal")
 				}
-				if err := os.Remove(hold); err != nil {
+				if err := syscall.Flock(int(holdFile.Fd()), syscall.LOCK_UN); err != nil {
+					t.Fatal(err)
+				}
+				if err := holdFile.Close(); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -132,7 +170,8 @@ func TestWatchdogJoin(t *testing.T) {
 	dir := t.TempDir()
 	ctx, abort := context.WithCancelCause(t.Context())
 	defer abort(nil)
-	stop := armWatchdog(ctx, dir, abort)
+	const interval = 20 * time.Millisecond
+	stop := armWatchdogWithInterval(interval, ctx, dir, abort)
 	if err := stop(); err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +179,7 @@ func TestWatchdogJoin(t *testing.T) {
 	select {
 	case <-ctx.Done():
 		t.Fatal("joined watchdog sampled again")
-	case <-time.After(2 * watchInterval):
+	case <-time.After(3 * interval):
 	}
 }
 

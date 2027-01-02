@@ -12,6 +12,7 @@ import (
 )
 
 func TestEnvCanaryFixture(t *testing.T) {
+	t.Parallel()
 	manager, err := NewFixtureManager(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -71,6 +72,7 @@ func TestEnvCanaryFixture(t *testing.T) {
 }
 
 func TestSymlinkWorkspaceFixture(t *testing.T) {
+	t.Parallel()
 	manager, err := NewFixtureManager(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -114,6 +116,7 @@ func TestSymlinkWorkspaceFixture(t *testing.T) {
 }
 
 func TestPrefixSiblingWorkspaceFixture(t *testing.T) {
+	t.Parallel()
 	manager, err := NewFixtureManager(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

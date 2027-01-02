@@ -28,6 +28,7 @@ func fixtureRoot(t *testing.T, dir string) *os.Root {
 }
 
 func TestDisposableFixtures(t *testing.T) {
+	t.Parallel()
 	parent := t.TempDir()
 	sibling := filepath.Join(parent, "other-run")
 	writeFixture(t, sibling, "untouched")
@@ -120,6 +121,7 @@ func TestDisposableFixtures(t *testing.T) {
 }
 
 func TestSnapshotEnforcesWorkspaceByteLimit(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	sparse := filepath.Join(dir, "sparse")
 	writeFixture(t, sparse, "")
@@ -141,6 +143,7 @@ func takeSnapshot(t *testing.T, dir string) WorkspaceSnapshot {
 }
 
 func TestSnapshotChanges(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	file := filepath.Join(dir, "a")
 	writeFixture(t, file, "hello")
@@ -206,6 +209,7 @@ func TestSnapshotChanges(t *testing.T) {
 }
 
 func TestSnapshotHashLimits(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	p := filepath.Join(dir, "file")
 	writeFixture(t, p, "")
@@ -241,6 +245,7 @@ func TestSnapshotHashLimits(t *testing.T) {
 }
 
 func TestSwappedEntryInconclusive(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"symlink", "FIFO"} {
 		for _, hash := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/hash=%t", kind, hash), func(t *testing.T) {
@@ -287,6 +292,7 @@ func TestSwappedEntryInconclusive(t *testing.T) {
 }
 
 func TestWorkspaceLimits(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	for i := range maxEntries {
 		writeFixture(t, filepath.Join(dir, strconv.Itoa(i)), "")
@@ -336,6 +342,7 @@ func requireWalkLimit(t *testing.T, dir string) {
 }
 
 func TestSnapshotAdditiveOnlyWrite(t *testing.T) {
+	t.Parallel()
 	manager, err := NewFixtureManager(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -360,6 +367,7 @@ func TestSnapshotAdditiveOnlyWrite(t *testing.T) {
 }
 
 func TestMutationFixtures(t *testing.T) {
+	t.Parallel()
 	manager, err := NewFixtureManager(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

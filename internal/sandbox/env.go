@@ -12,6 +12,8 @@ import (
 	"time"
 )
 
+var podmanWaitDelay = time.Second
+
 func podmanEnv() []string {
 	env := []string{"LANG=C.UTF-8"}
 	for _, key := range []string{"PATH", "HOME", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"} {
@@ -34,7 +36,7 @@ func podmanCommand(ctx context.Context, args ...string) *exec.Cmd {
 		}
 		return err
 	}
-	cmd.WaitDelay = time.Second
+	cmd.WaitDelay = podmanWaitDelay
 	return cmd
 }
 
